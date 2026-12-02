@@ -1,9 +1,10 @@
-# teagent ABI, version 3
+# teagent ABI, version 4
 
 This is the contract between a program, the runtime that performs its calls, and the log that
 records them. Another runtime that implements it can run the same programs, and a log written by
 one build replays under any build of the same version. The version is `Os.abi`; every session
-log names it on its first line. A build of version 3 also replays logs of version 2 (see the end).
+log names it on its first line. A build of version 4 also replays logs of versions 2 and 3 (see
+the end).
 
 The ABI has four parts: the call table, the JSON of values, the session log, and the image.
 
@@ -54,7 +55,7 @@ its rights, so a call that needs a right the handle lacks does not compile:
 
 ```elm
 type Handle object rights   -- built only by teagent
-type Fs                     -- the files of the project, or of one directory in it
+type Fs                     -- the files of the project, of one directory in it, or of a root
 type Shell                  -- the session's shell
 type Read                   -- rights; no program can make one
 type Write
@@ -74,6 +75,17 @@ duplicate : (r -> s) -> Handle o r -> Handle o s
 can only pick rights out of the handle's own, so a copy is never wider. A path through a handle
 on a directory is relative to that directory; `..` is refused, and `grepIn` gives paths relative
 to it too.
+
+A handle may reach a root: a directory outside the project that the host binds under a name,
+such as `widgets` for the person's widget folder. A program sees no difference: `layer` has the
+same type and its paths are relative to it. The runtime names a file in a root `/widgets/...`,
+and that is the path the log, the person's rules and the diff the person approves show. In a
+root as in the project, a path is resolved through its links and refused if it ends outside,
+and the same files are refused or hidden (`.git`, `.env` and the others, and what the OS mounts
+`Hidden`, such as `/widgets/private`). No call but one through a handle reaches a root: a plain
+`read "/widgets/a.elm"` fails with `Denied` before it reaches anything, and so does a `merge` of
+a change in a root unless the OS holds a handle with `write` on it. A contained shell cannot
+read a root.
 
 At run time the handle carries its number and the rights its copy kept. Before anything else,
 the runtime checks the number against the OS's table, and the right the call needs (`read` for
@@ -137,7 +149,7 @@ them is edited element by element when its length did not change, and spliced wh
 A log is JSON lines. The first line is the header:
 
 ```json
-{"task": "...", "directory": "/path", "abi": 3, "image": "<64 hex digits>"}
+{"task": "...", "directory": "/path", "abi": 4, "image": "<64 hex digits>"}
 ```
 
 Each later line is one event, an object with a single key:
@@ -191,7 +203,7 @@ The image is the BLAKE2b-256 hash, in hex, of this JSON, written without spaces 
 keys in this order:
 
 ```json
-{"abi": 3,
+{"abi": 4,
  "offers": ["bash", "read", "write", "edit", "grep", "run", "fetch", "model", "person"],
  "mounts": [["path", "hidden"], ...],
  "reads": "anywhere" or ["/abs/path", ...],
@@ -203,15 +215,20 @@ keys in this order:
  "rules": ["<Elm source of each rules module>"],
  "handles": [{"name": "layer", "fs": "layers/x", "rights": ["read", "write"]},
              {"name": "project", "fs": ".", "rights": ["read"]},
-             {"name": "sh", "shell": null, "rights": ["exec"]}]}
+             {"name": "sh", "shell": null, "rights": ["exec"]},
+             {"name": "widget", "fs": "/widgets", "rights": ["read", "write"]}],
+ "roots": ["widgets"]}
 ```
 
-`handles` keeps the order the OS grants them in, since that order numbers them.
+`handles` keeps the order the OS grants them in, since that order numbers them. `roots` names the
+roots the OS binds, in order; the directories they stand for are not part of the image, like the
+project's.
 
 `offers` follows the order above. `mounts`, `reads`, `net` and `skills` are sorted. The project's
 own path is not part of the image, so the same OS has the same image on any machine.
 `--replay` and `--resume` refuse a log whose image differs from the OS they would run. The image
-of a log of version 2 is computed as version 2 did: `"abi": 2` and no `handles`.
+of a log of version 2 is computed as version 2 did: `"abi": 2` and no `handles`; that of a log of
+version 3 as version 3 did: `"abi": 3` and no `roots`.
 
 ## What needs a new version
 
@@ -219,9 +236,10 @@ A new version is needed for any change to the call table (a call added, removed 
 a class changed), to the JSON of values, calls or events, to the meaning of an event, or to how
 the image is computed. The list of files other programs run is part of the
 version too. A change to a driver's or a skill's source changes only the image.
-`test/sessions/abi3.jsonl` is a session logged under version 3: it writes through handles and is
-killed inside a spawned child. Every build of version 3 must replay it exactly.
-`test/sessions/abi2.jsonl`, logged under version 2, must replay exactly too.
+`test/sessions/abi4.jsonl` is a session logged under version 4: a spawned child writes a root
+through a handle, and the parent merges it and searches the root. Every build of version 4 must
+replay it exactly. `test/sessions/abi3.jsonl` and `test/sessions/abi2.jsonl`, logged under
+versions 3 and 2, must replay exactly too.
 
 Before a program or the code for a hole runs, teagent looks at the calls it can reach. If it
 can read the project (`read`, `grep`, `shell`), take in text from outside (a driver call, a
@@ -256,3 +274,8 @@ version 3 with an older image. A build of version 3 replays it when the OS grant
 its image, computed as version 2 did, matches; an OS that grants handles refuses it with "the log
 speaks ABI 2, which has no handles". Any other version is refused with the versions this build
 replays.
+
+Version 4 added roots: paths `/name/...` in calls, results and events, and `roots` in the image.
+A program sees nothing new. A build of version 4 replays a log of version 3 when the OS binds no
+roots and its image, computed as version 3 did, matches; an OS that binds roots refuses it with
+"the log speaks ABI 3, which has no roots".

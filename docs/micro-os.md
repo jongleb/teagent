@@ -227,13 +227,13 @@ logged under version 2, must replay exactly under every build of it.
 
 Added 2026-12-02. TeaIDE wants teagent to be its kernel (`~/Home/teaide/docs/kernel.md`): every
 effect in TeaIDE goes through teagent, whoever causes it. That turns the OS value into a
-capability system, the way seL4 and Zircon are built. The first two pieces are built: handles
-(R-T163) and jobs (R-T164).
+capability system, the way seL4 and Zircon are built. Three pieces are built: handles (R-T163),
+jobs (R-T164) and roots outside the project (R-T168).
 
 ### Handles
 
 A handle is an object and the rights to it (`Kernel.Handle.t`). The objects are the project, one
-directory of it, and the session's shell; the rights are `read`, `write` and `exec`.
+directory of it or of a root, and the session's shell; the rights are `read`, `write` and `exec`.
 `Os.granting [ ("layer", handle) ] os` names a handle in the OS. It must derive from what the OS
 already holds, either its calls or a handle named before, so naming one never widens the OS.
 `Os.keeping names` drops the others. `Os.only [ Run ]` after granting takes the ambient calls
@@ -249,14 +249,21 @@ handle's number and the rights its copy kept, and `Handler.interpret` checks bot
 OS's table before the call reaches any layer. A refused call fails with `Denied`, reaches
 nothing and is not logged. An allowed one becomes the plain call with the directory joined to
 its path, so the journal, the person's rules, the budget and replay see what they always saw.
-Types are a check ahead of time; the table is the authority. A program that nests two
-`duplicate` functions can build a value whose type claims a right of another handle; its calls
-are refused at run time, still before any effect.
+Types are a check ahead of time; the table is the authority.
+
+Known issue: inside the function given to `duplicate`, a program holds the handle's tokens, and
+there it can call `duplicate` on another handle and hand it those tokens. The copy it builds has
+a type that claims a right of the first handle (`duplicate (\lr -> { ..., p = duplicate (\pr -> {
+read = pr.read, write = lr.write }) project }) layer` types `p` as a `project` that writes). The
+copy cannot leave the function: it ends up inside the rights of another copy, and nothing takes
+rights out of a handle. If it ever could, the table refuses its calls before any effect, because
+the table, not the type, says what `project` may do. The kernel test compiles that program and
+checks that a call on `project` presenting `write` is refused at run time without an effect.
 
 `spawn` narrows by mounts, and mounts apply to every call of the child, through handles too. So a
 child never holds a right its parent lacks. A child job's OS goes through `Os.within ~parent`,
-which refuses an OS that offers a call, a mount, a read path, a host, a budget, an API, a rule or a
-handle its parent's does not.
+which refuses an OS that offers a call, a mount, a read path, a host, a budget, an API, a rule, a
+handle, a root or a skill its parent's does not.
 
 An OS without handles builds the same `Agent` module, the same image under ABI 2 and the same
 results as before. `test/legacy.golden` holds what the build before handles gave for 300 random
@@ -264,6 +271,31 @@ call-list OSes and programs, and the kernel test checks every one of them.
 
 Drivers (`Fetch`, `Model`, `Person`, the APIs) are still ambient: an OS offers them or not. They
 become handles with R-T166.
+
+### Roots
+
+A root is a directory outside the project that the host binds under a name when it makes the OS:
+`Os.binding "widgets" dir os` gives the OS and the path `/widgets`, and a handle on
+`Under /widgets` (or a directory in it) is granted like any other. TeaIDE binds the person's
+layer this way (`<config>/widgets`, `<config>/workspace`), grants `layer : Handle Fs { read,
+write }` on it and a read-only `project`, and keeps nothing else. `Os.binding` refuses a name a
+program could not use, a directory that is missing, and one that overlaps the project or another
+root, so a file has one name.
+
+A file in a root is `/widgets/...` everywhere after the kernel: in the overlay, the log, the
+person's rules and the diff the person approves; `Tools.commit` writes it into the root. The
+path rules are the project's: `Tools.located` resolves the path through its links and refuses
+one that ends outside the root; `.git`, `.env` and the other tooling files are refused or hidden
+in a root too; and mounts take rooted paths, so the host's private files in a root
+(R-T140) are `Hidden` mounts such as `/widgets/private`, compared in lowercase after the links
+are resolved. A contained shell cannot read a root.
+
+Only handles reach roots. Every plain call goes through `Kernel.Table.ambient` first, which
+refuses a path in a bound root, so `read "/widgets/a.elm"` fails with `Denied` and reaches nothing.
+A `merge` may take a child's change in a root only if the OS holds a handle with `write` on it,
+since a program can build the changes it merges. An OS that binds no root sees no difference:
+the check lets every path through, and a path starting with `/` is refused further down as
+before.
 
 ### Jobs
 
@@ -277,8 +309,9 @@ ends with it.
 `Run.fuel`), the tokens of each reply and each shell command. When the job ends, the session stops
 at once, also while it waits on the model, the person, a consent or a command; a running command
 is terminated. Each process still open gets a `killed` event, innermost first, and nothing is
-delivered after them. A replay kills the job at the same place again. This is what TeaIDE's Stop
-and budgets become (holes D55 and D56).
+delivered after them. A replay kills the job at the same place again, and so does `--replay`,
+which runs under a job of its own and stops at the `killed` event instead of going on live. This
+is what TeaIDE's Stop and budgets become (holes D55 and D56).
 
 ### What moved into the kernel
 
@@ -291,10 +324,15 @@ and budgets become (holes D55 and D56).
 | Running a session under a job, settling it on a kill | `Session.within` | 52 |
 | Granting handles, `Os.within`, the image of version 3 | `lib/os` | 151 |
 | Handles in the `Agent` module | `lib/agent/Handles.elm`, `Lang.Calls` | 52 and 54 |
+| Roots: `/name/...` paths, binding, resolving and searching a root | `lib/tools` | 62 |
+| The check of plain calls against roots, `merge` into a root | `Kernel.Table`, `Handler.interpret` | 21 and 12 |
+| `Os.binding`, roots and skills in `Os.within`, the image of version 4 | `lib/os` | 30 |
 
-The per-call path that is new is about 90 lines: the table lookup and the handler's check. The
+The per-call path that is new is about 120 lines: the table lookup, the handler's check, and the
+check of plain calls against roots, which lets every path through when the OS binds none. The
 rest runs when an OS or a job is made. A call through a handle costs 0.03 µs more than an ambient
-call at the median (`bench/kernel_bench.exe`), against a target of 50 µs.
+call at the median, through a handle on a root too (`bench/kernel_bench.exe`), against a target
+of 50 µs.
 
 ### How the next pieces attach
 
@@ -304,7 +342,11 @@ call at the median (`bench/kernel_bench.exe`), against a target of 50 µs.
   so the handle table moves from the OS to the process, and `channel` adds two entries and logs
   their numbers, so a replay numbers them the same. A `receive` blocks like any call, and a kill
   already ends a blocked call. Steering a running session (R-T12) is the host writing into the
-  end it holds.
+  end it holds. Decided 2026-12-02: `duplicate` becomes a call too, cheap and logged, that adds an
+  entry to the process's table with fewer rights, and the type still shows the narrowing; that
+  also closes the known issue above, since the table then holds every copy. There is no seL4
+  revocation tree: a handle goes away by `close` or by killing its job. Killing a child from a
+  program comes with ports, through a handle on an object `Process` with the right `kill`.
 - **R-T166, servers the host writes.** `Device.Hosted` already pairs an OCaml handler with an Elm
   module. R-T166 puts it behind an object `Server name` with the right `call`; the module's
   functions take `Handle Server { r | call : Call }` and go through `through` like `readIn`.
@@ -312,25 +354,21 @@ call at the median (`bench/kernel_bench.exe`), against a target of 50 µs.
   authority at all.
 - **R-T167, donated quotas.** A server answers a request in a child job of the caller's job, made
   with `Job.child` and the amount donated as its quota. Its steps, tokens and commands then count
-  against the caller by construction, since a charge always goes up the tree.
+  against the caller by construction, since a charge always goes up the tree. Decided 2026-12-02:
+  a server whose donation runs out gets `Exhausted` as a value; a job is killed only when its own
+  quota runs out. Tokens are reserved before a model call, by its `max_tokens`, and on the reply
+  the job is charged what was used and the rest is given back, so one reply cannot overshoot.
 
 ### Open questions
 
 - Where the OS value comes from when the user has none: a default OS equal to today's behaviour,
   or a refusal to start.
 - How big an OS value may get before typechecking it at every boot is noticeable.
-- R-T165: when the table becomes per process, does `duplicate` stay pure, with the rights in the
-  value, or become a call that adds an entry the parent can revoke? Revoking needs the latter.
-- R-T165: children run one after another today, so there is no `kill` inside a program yet.
-  Ports bring concurrency; does `kill` of a child come with them?
-- Going past a quota kills the job. A server under R-T167 may want the caller to get `Exhausted`
-  as a value instead. Tokens are charged when a reply arrives, so one reply can overshoot; the
-  model server could pass the job's remaining tokens as the reply's limit.
 - A pure loop is stopped by its steps, not by a kill: Lwt switches only at a call (R-T30).
-- R-T168: a directory object lies inside the project. `/layer` outside it needs objects over
-  other roots, an overlay per root, and roots in the image. `Os.within` does not compare skills,
-  which are code and no authority; manifests may need it to.
-- The command line has no jobs: `--replay` of a log that ends in `killed` goes on live after the
-  kill. Only `Session.within` replays the kill.
+- `spawn` mounts are project paths, so a child cannot be given a root `Hidden` or `Readonly`
+  through them; it gets the narrower handle instead. Should mounts take rooted paths too?
+- A shell sees no root. A command that has to work on the person's layer, such as a formatter,
+  would need the root in its clone; that is a handle with `exec` over a root, not built yet.
+- The profile JSON and the command line bind no roots; only a host does, through `Os.binding`.
 - Budgets are now both: the boot layer's count of calls belongs to the OS, the quota to the job,
   and each stops work on its own.

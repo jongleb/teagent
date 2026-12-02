@@ -75,9 +75,31 @@ let () = Job.kill maker "Stopped by the person"
   `Logged (Killed reason)`, and nothing is delivered after them. The report is
   `Error (Killed reason)`.
 - A log that ends in `killed` events replays under `Session.within`: the replay kills the job at
-  the same place, so the events and the report come out the same.
+  the same place, so the events and the report come out the same. `teagent --replay` does the
+  same and stops at the `killed` event.
 
 `Session.solve ~cancelled` is unchanged: it runs under a root job of its own with no limits.
+
+## A layer outside the project
+
+A host gives a session a directory outside the project by binding it as a root and granting a
+handle on it. The program then reaches the layer only through that handle, and the project
+only through a read-only one:
+
+```ocaml
+let os =
+  let* os, widgets = Os.binding "widgets" (Filename.concat config "widgets") (Os.granted project ~net:[]) in
+  let* os =
+    Os.granting
+      [ ("layer", Kernel.Handle.granted (Under widgets) [ Read; Write ]);
+        ("project", Kernel.Handle.granted Project [ Read ]) ]
+      (Os.mounting [ (Result.get_ok (Tools.Path.of_rooted "/widgets/private"), Tools.Hidden) ] os)
+  in
+  Ok (Os.only [ Os.Run ] os)
+```
+
+Files of the layer are `/widgets/...` in events, in `Proposed` files and in `Tools.commit`,
+which writes them into the layer. Mounts with rooted paths hide the host's private files there.
 
 ## The world
 

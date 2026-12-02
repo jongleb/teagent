@@ -258,5 +258,16 @@ kernel's own work; "staged read" reads a file through `Handler.staged`.
 | staged read, ambient | 58.3 µs | 71.8 µs |
 | staged read, through a directory handle | 58.1 µs | 60.6 µs |
 
+With roots (R-T168), measured again the same way: a plain call now also passes the check against
+roots.
+
+| Call | Median | p99 |
+| --- | --- | --- |
+| dispatch, ambient `read` | 0.071 µs | 0.087 µs |
+| dispatch, through a directory handle | 0.097 µs | 0.139 µs |
+| dispatch, through a handle on a root | 0.098 µs | 0.213 µs |
+| staged read, ambient | 56.9 µs | 109.7 µs |
+| staged read, through a handle on a root | 53.4 µs | 65.4 µs |
+
 A call through a handle adds 0.03 µs at the median, against a target of 50 µs; the cost of a real
 call is the file system, and the two staged reads do not differ beyond noise.

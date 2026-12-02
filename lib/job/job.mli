@@ -30,4 +30,11 @@ val kill : t -> string -> unit
 val ended : t -> ending Lwt.t
 val charge : t -> counted -> int -> unit
 val left : t -> counted -> int
+
+(** An amount set aside in a job and every job above it, until it is spent. *)
+type held
+
+val hold : t -> counted -> least:int -> most:int -> (held, ending) result
+val held : held -> int
+val spend : held -> int -> unit
 val explained : ending -> string

@@ -88,6 +88,21 @@ let left job counted =
     (fun least charged -> min least (max 0 (limit charged.quota counted - used charged counted)))
     max_int (job :: job.above)
 
+type held = { job : t; counted : counted; amount : int }
+
+let hold job counted ~least ~most =
+  match (Lwt.state job.ended, min most (left job counted)) with
+  | Return ending, _ -> Error ending
+  | (Sleep | Fail _), amount when amount >= least ->
+      charge job counted amount;
+      Ok { job; counted; amount }
+  | (Sleep | Fail _), _ ->
+      finished job (Spent counted);
+      Error (Spent counted)
+
+let held hold = hold.amount
+let spend hold used = charge hold.job hold.counted (used - hold.amount)
+
 let explained = function
   | Killed reason -> reason
   | Spent Steps -> "the job used up its steps"

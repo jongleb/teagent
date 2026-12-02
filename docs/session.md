@@ -48,6 +48,37 @@ When `cancelled` resolves, the call the session is waiting on (the model, a tool
 abandoned, nothing staged is written, and the session ends with `Error Cancelled` and a last
 `Logged (Ended "Stopped from outside.")`. A commit that has begun finishes first.
 
+## Jobs
+
+`Session.within job world ~on task` runs the session under a job instead of a `cancelled`
+promise. A job (`Job.t`) is a node of a tree: an OS, a quota, and the jobs under it.
+
+```ocaml
+let root = Job.root ~clock:Lwt_unix.sleep os Job.Quota.unlimited
+let quota = Result.get_ok (Job.Quota.of_limits ~steps:5_000_000 ~tokens:200_000 ~seconds:600 ~shells:20)
+let maker = Result.get_ok (Job.child root maker_os quota)
+let report = Session.within maker world ~on task
+(* the Stop button *)
+let () = Job.kill maker "Stopped by the person"
+```
+
+- `Job.child` refuses an OS wider than its parent's (`Os.within` says why) and caps each limit at
+  the parent's. Every charge counts against the job and every job above it.
+- The session uses the job's OS in place of `world.os`. It charges interpreter steps, the tokens
+  of each model reply (read and written) and each shell command to the job.
+- A job ends when it is killed, when it or a job above it goes past a quota (`Spent Steps`,
+  `Spent Tokens`, `Spent Shells`), or when its seconds run out (`Overtime`, timed by `clock`).
+  Its whole subtree ends with it, and `Job.ended` resolves for each of them.
+- A session whose job ends stops at once, even while it waits on the model, the person, a
+  consent or a command; a running command is terminated. Nothing staged is written. Every
+  process still open, from the innermost spawned child out to `Main`, gets a
+  `Logged (Killed reason)`, and nothing is delivered after them. The report is
+  `Error (Killed reason)`.
+- A log that ends in `killed` events replays under `Session.within`: the replay kills the job at
+  the same place, so the events and the report come out the same.
+
+`Session.solve ~cancelled` is unchanged: it runs under a root job of its own with no limits.
+
 ## The world
 
 `Driver.world.ask` returns an `Llm.reply`, text and usage; `Llm.answered` is one. A replay's

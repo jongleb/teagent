@@ -1,9 +1,9 @@
-# teagent ABI, version 2
+# teagent ABI, version 3
 
 This is the contract between a program, the runtime that performs its calls, and the log that
 records them. Another runtime that implements it can run the same programs, and a log written by
 one build replays under any build of the same version. The version is `Os.abi`; every session
-log names it on its first line.
+log names it on its first line. A build of version 3 also replays logs of version 2 (see the end).
 
 The ABI has four parts: the call table, the JSON of values, the session log, and the image.
 
@@ -45,6 +45,46 @@ before.
 
 `hole`, `succeed`, `fail`, `andThen`, `map`, `mapErr`, `onError` and `batch` are not calls.
 They shape the task and never reach the runtime.
+
+### Calls through handles
+
+When the OS grants handles, `Agent` also exposes them and the calls that take them. A handle is
+an object and the rights to it; a program holds one only if the OS names it, and the type shows
+its rights, so a call that needs a right the handle lacks does not compile:
+
+```elm
+type Handle object rights   -- built only by teagent
+type Fs                     -- the files of the project, or of one directory in it
+type Shell                  -- the session's shell
+type Read                   -- rights; no program can make one
+type Write
+type Exec
+
+layer : Handle Fs { read : Read, write : Write }   -- one value per handle the OS grants
+
+readIn : Handle Fs { r | read : Read } -> String -> Task IoErr String
+writeIn : Handle Fs { r | write : Write } -> String -> String -> Task IoErr ()
+editIn : Handle Fs { r | write : Write } -> { path : String, old : String, new : String } -> Task IoErr ()
+grepIn : Handle Fs { r | read : Read } -> { pattern : String, glob : String } -> Task IoErr (List Match)
+shellIn : Handle Shell { r | exec : Exec } -> String -> Task IoErr { out : String, code : Int }
+duplicate : (r -> s) -> Handle o r -> Handle o s
+```
+
+`duplicate (\r -> { read = r.read }) layer` is a copy of `layer` with only `read`: the function
+can only pick rights out of the handle's own, so a copy is never wider. A path through a handle
+on a directory is relative to that directory; `..` is refused, and `grepIn` gives paths relative
+to it too.
+
+At run time the handle carries its number and the rights its copy kept. Before anything else,
+the runtime checks the number against the OS's table, and the right the call needs (`read` for
+`readIn` and `grepIn`, `write` for `writeIn` and `editIn`, `exec` for `shellIn`) against both the
+table and the copy. A call that fails the check fails with `Denied` and reaches nothing: not the
+person's rules, not the budget, not the journal. A call that passes becomes the plain call of the
+table above, with the directory joined to its path, and goes on from there; the log records that
+plain call. `through` is the one kernel all of these share; like `andThen`, it is not a call.
+
+The ambient calls (`read`, `write`, `edit`, `grep`, `shell`) remain for an OS that offers them,
+and act on the whole project. An OS that offers none of them leaves a program only its handles.
 
 ## 2. The JSON of values
 
@@ -97,7 +137,7 @@ them is edited element by element when its length did not change, and spliced wh
 A log is JSON lines. The first line is the header:
 
 ```json
-{"task": "...", "directory": "/path", "abi": 1, "image": "<64 hex digits>"}
+{"task": "...", "directory": "/path", "abi": 3, "image": "<64 hex digits>"}
 ```
 
 Each later line is one event, an object with a single key:
@@ -121,6 +161,7 @@ Each later line is one event, an object with a single key:
 | A module an agent saved | `{"saved": {"name": name, "source": source}}` |
 | The goal an agent named for its next program | `{"aimed": goal}` |
 | Why a session ended without an answer | `{"ended": reason}` |
+| The job the session ran in was killed, once per process still open, innermost first | `{"killed": reason}` |
 
 When changes settle, those to files that other programs run or obey outside the sandbox are
 shown apart (`held`), and only the person can allow them; the rest are approved as before
@@ -140,13 +181,17 @@ A replay answers each call from the log at the journal's place among the boot la
 order. The first call that differs from the log ends the replay; from there the session runs
 live.
 
+Nothing follows the `killed` events. A replay of a log that ends with them kills the session's job
+at the same place again: at the first point after the last recorded event where the session
+would deliver an event or wait on the model, the person or a tool.
+
 ## 4. The image
 
 The image is the BLAKE2b-256 hash, in hex, of this JSON, written without spaces and with the
 keys in this order:
 
 ```json
-{"abi": 2,
+{"abi": 3,
  "offers": ["bash", "read", "write", "edit", "grep", "run", "fetch", "model", "person"],
  "mounts": [["path", "hidden"], ...],
  "reads": "anywhere" or ["/abs/path", ...],
@@ -155,12 +200,18 @@ keys in this order:
  "drivers": ["<Elm source of each offered driver>"],
  "skills": ["<Elm source of each skill>"],
  "seconds": 1800,
- "rules": ["<Elm source of each rules module>"]}
+ "rules": ["<Elm source of each rules module>"],
+ "handles": [{"name": "layer", "fs": "layers/x", "rights": ["read", "write"]},
+             {"name": "project", "fs": ".", "rights": ["read"]},
+             {"name": "sh", "shell": null, "rights": ["exec"]}]}
 ```
+
+`handles` keeps the order the OS grants them in, since that order numbers them.
 
 `offers` follows the order above. `mounts`, `reads`, `net` and `skills` are sorted. The project's
 own path is not part of the image, so the same OS has the same image on any machine.
-`--replay` and `--resume` refuse a log whose image differs from the OS they would run.
+`--replay` and `--resume` refuse a log whose image differs from the OS they would run. The image
+of a log of version 2 is computed as version 2 did: `"abi": 2` and no `handles`.
 
 ## What needs a new version
 
@@ -168,8 +219,9 @@ A new version is needed for any change to the call table (a call added, removed 
 a class changed), to the JSON of values, calls or events, to the meaning of an event, or to how
 the image is computed. The list of files other programs run is part of the
 version too. A change to a driver's or a skill's source changes only the image.
-`test/sessions/abi2.jsonl` is a session logged under version 2. Every build of version 2 must
-replay it exactly.
+`test/sessions/abi3.jsonl` is a session logged under version 3: it writes through handles and is
+killed inside a spawned child. Every build of version 3 must replay it exactly.
+`test/sessions/abi2.jsonl`, logged under version 2, must replay exactly too.
 
 Before a program or the code for a hole runs, teagent looks at the calls it can reach. If it
 can read the project (`read`, `grep`, `shell`), take in text from outside (a driver call, a
@@ -195,3 +247,12 @@ and `Allow` leaves it to teagent's checks.
 
 Version 2 added the `Egress` class, the `held` and `exposed` events, the paths in `committed`,
 hidden `.env` files, and `seconds` and `rules` in the image.
+
+Version 3 added handles: the `Handle`, `Fs`, `Shell`, `Read`, `Write` and `Exec` types, the calls
+`readIn`, `writeIn`, `editIn`, `grepIn` and `shellIn`, `duplicate`, the granted handles as values
+of `Agent`, and `handles` in the image; and the `killed` event. Nothing else in the log changed:
+a call through a handle is logged as the plain call it became. So a log of version 2 is a log of
+version 3 with an older image. A build of version 3 replays it when the OS grants no handles and
+its image, computed as version 2 did, matches; an OS that grants handles refuses it with "the log
+speaks ABI 2, which has no handles". Any other version is refused with the versions this build
+replays.

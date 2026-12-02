@@ -1,6 +1,6 @@
 # teagent as a micro-OS
 
-Design note, 2026-11-07, updated 2026-11-11. It describes how teagent went from a harness with a
+Design note, 2026-11-07, updated 2026-11-11 and 2026-12-02. It describes how teagent went from a harness with a
 JSON list of restrictions to a small operating system assembled per task, where the system
 itself is a typed value. All eight steps are built; the last sections say in what order, how
 each step was tested, and what is still open.
@@ -217,16 +217,120 @@ journal's place, and only the layers outside it run again. Moving the journal in
 logs the call the budget stopped; moving the budget inside the policy stops counting the calls
 the person declined. Mounts and the net stay in the tools: they shape what a command's copy
 holds and which hosts its proxy reaches, which a wrapper around a call cannot do.
-[`abi.md`](abi.md) writes down the ABI, now version 2: the call table, the JSON of values, the
+[`abi.md`](abi.md) writes down the ABI, then version 2: the call table, the JSON of values, the
 session log and the image. The image is a BLAKE2 hash over the OS without its path: calls,
 mounts, reads, net, boot order, drivers and skills. Every log names its ABI version and image,
 `--replay` and `--resume` refuse a log made on another, and `test/sessions/abi2.jsonl`, a session
 logged under version 2, must replay exactly under every build of it.
 
-## Open questions
+## Handles and jobs: the OS as a capability system
+
+Added 2026-12-02. TeaIDE wants teagent to be its kernel (`~/Home/teaide/docs/kernel.md`): every
+effect in TeaIDE goes through teagent, whoever causes it. That turns the OS value into a
+capability system, the way seL4 and Zircon are built. The first two pieces are built: handles
+(R-T163) and jobs (R-T164).
+
+### Handles
+
+A handle is an object and the rights to it (`Kernel.Handle.t`). The objects are the project, one
+directory of it, and the session's shell; the rights are `read`, `write` and `exec`.
+`Os.granting [ ("layer", handle) ] os` names a handle in the OS. It must derive from what the OS
+already holds, either its calls or a handle named before, so naming one never widens the OS.
+`Os.keeping names` drops the others. `Os.only [ Run ]` after granting takes the ambient calls
+away, and a program then has no authority but its handles.
+
+A program sees each handle as a value of `Agent` whose type shows the rights:
+`layer : Handle Fs { read : Read, write : Write }`. The rights are a record of tokens that no
+program can make. `writeIn : Handle Fs { r | write : Write } -> ...` needs the field, so writing
+through a read-only handle is a type error that names the missing `write`. `duplicate` takes a
+function over the rights record, which can only pick tokens out of it, so a copy is never
+wider. The kernel does not trust the types: at run time a call through a handle carries the
+handle's number and the rights its copy kept, and `Handler.interpret` checks both against the
+OS's table before the call reaches any layer. A refused call fails with `Denied`, reaches
+nothing and is not logged. An allowed one becomes the plain call with the directory joined to
+its path, so the journal, the person's rules, the budget and replay see what they always saw.
+Types are a check ahead of time; the table is the authority. A program that nests two
+`duplicate` functions can build a value whose type claims a right of another handle; its calls
+are refused at run time, still before any effect.
+
+`spawn` narrows by mounts, and mounts apply to every call of the child, through handles too. So a
+child never holds a right its parent lacks. A child job's OS goes through `Os.within ~parent`,
+which refuses an OS that offers a call, a mount, a read path, a host, a budget, an API, a rule or a
+handle its parent's does not.
+
+An OS without handles builds the same `Agent` module, the same image under ABI 2 and the same
+results as before. `test/legacy.golden` holds what the build before handles gave for 300 random
+call-list OSes and programs, and the kernel test checks every one of them.
+
+Drivers (`Fetch`, `Model`, `Person`, the APIs) are still ambient: an OS offers them or not. They
+become handles with R-T166.
+
+### Jobs
+
+A job (`Job.t`) is a node of a tree: an OS, a quota of steps, tokens, seconds and shell commands,
+and the jobs under it. `Job.child` refuses an OS wider than its parent's and caps each limit at
+the parent's. Every charge counts against the job and every job above it. A job ends when it is
+killed, when it or a job above it goes past a quota, or when its seconds run out, and its subtree
+ends with it.
+
+`Session.within job` runs a session under a job: it charges interpreter steps (through
+`Run.fuel`), the tokens of each reply and each shell command. When the job ends, the session stops
+at once, also while it waits on the model, the person, a consent or a command; a running command
+is terminated. Each process still open gets a `killed` event, innermost first, and nothing is
+delivered after them. A replay kills the job at the same place again. This is what TeaIDE's Stop
+and budgets become (holes D55 and D56).
+
+### What moved into the kernel
+
+| Part | Where | Lines |
+| --- | --- | --- |
+| Rights, objects, handles, the handle table | `lib/kernel` | 70, and 37 of interface |
+| The job tree, quotas, kill | `lib/job` | 96, and 33 of interface |
+| The `through` kernel | `vendor/dartea` `Data.Kernel`, `lib/interp` | 2 and 33 |
+| The check and the path a call through a handle takes | `Handler.interpret` | 59 |
+| Running a session under a job, settling it on a kill | `Session.within` | 52 |
+| Granting handles, `Os.within`, the image of version 3 | `lib/os` | 151 |
+| Handles in the `Agent` module | `lib/agent/Handles.elm`, `Lang.Calls` | 52 and 54 |
+
+The per-call path that is new is about 90 lines: the table lookup and the handler's check. The
+rest runs when an OS or a job is made. A call through a handle costs 0.03 µs more than an ambient
+call at the median (`bench/kernel_bench.exe`), against a target of 50 µs.
+
+### How the next pieces attach
+
+- **R-T165, channels.** A channel end is one more object, with the rights `send` and `receive`,
+  and its protocol as a type parameter: `Handle (End p) { send : Send }`. `send` and `receive`
+  are calls through handles, so they pass the same check. Channels are made while a program runs,
+  so the handle table moves from the OS to the process, and `channel` adds two entries and logs
+  their numbers, so a replay numbers them the same. A `receive` blocks like any call, and a kill
+  already ends a blocked call. Steering a running session (R-T12) is the host writing into the
+  end it holds.
+- **R-T166, servers the host writes.** `Device.Hosted` already pairs an OCaml handler with an Elm
+  module. R-T166 puts it behind an object `Server name` with the right `call`; the module's
+  functions take `Handle Server { r | call : Call }` and go through `through` like `readIn`.
+  `Fetch`, `Model` and `Person` move there too, and then `Os.only [ Run ]` leaves no ambient
+  authority at all.
+- **R-T167, donated quotas.** A server answers a request in a child job of the caller's job, made
+  with `Job.child` and the amount donated as its quota. Its steps, tokens and commands then count
+  against the caller by construction, since a charge always goes up the tree.
+
+### Open questions
 
 - Where the OS value comes from when the user has none: a default OS equal to today's behaviour,
   or a refusal to start.
-- Whether budgets belong to the OS (fixed at boot) or to `spawn` (chosen per child), or both
-  with the smaller one winning.
 - How big an OS value may get before typechecking it at every boot is noticeable.
+- R-T165: when the table becomes per process, does `duplicate` stay pure, with the rights in the
+  value, or become a call that adds an entry the parent can revoke? Revoking needs the latter.
+- R-T165: children run one after another today, so there is no `kill` inside a program yet.
+  Ports bring concurrency; does `kill` of a child come with them?
+- Going past a quota kills the job. A server under R-T167 may want the caller to get `Exhausted`
+  as a value instead. Tokens are charged when a reply arrives, so one reply can overshoot; the
+  model server could pass the job's remaining tokens as the reply's limit.
+- A pure loop is stopped by its steps, not by a kill: Lwt switches only at a call (R-T30).
+- R-T168: a directory object lies inside the project. `/layer` outside it needs objects over
+  other roots, an overlay per root, and roots in the image. `Os.within` does not compare skills,
+  which are code and no authority; manifests may need it to.
+- The command line has no jobs: `--replay` of a log that ends in `killed` goes on live after the
+  kill. Only `Session.within` replays the kill.
+- Budgets are now both: the boot layer's count of calls belongs to the OS, the quota to the job,
+  and each stops work on its own.

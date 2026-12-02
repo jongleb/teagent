@@ -122,9 +122,13 @@ module Overlay = struct
     String.concat ""
       (List.map
          (fun (change : Tools.change) ->
-           Printf.sprintf "--- %s\n+++ %s\n%s"
-             (Option.fold ~none:"/dev/null" ~some:(fun _ -> "a/" ^ (change.path :> string)) change.before)
-             (Option.fold ~none:"/dev/null" ~some:(fun _ -> "b/" ^ (change.path :> string)) change.after)
+           let side prefix =
+             Option.fold ~none:"/dev/null" ~some:(fun _ ->
+                 match Tools.place (change.path :> string) with
+                 | `Project -> prefix ^ (change.path :> string)
+                 | `Root _ -> (change.path :> string))
+           in
+           Printf.sprintf "--- %s\n+++ %s\n%s" (side "a/" change.before) (side "b/" change.after)
              (String.concat ""
                 (List.map
                    (fun { old_start; new_start; lines } ->
@@ -204,7 +208,7 @@ let answering answer =
 
 let run workspace =
   let located path within =
-    match Tools.Path.of_string path with
+    match Tools.Path.of_rooted path with
     | Error _ as denied -> Lwt.return (seen denied)
     | Ok path -> within path
   in
@@ -297,7 +301,7 @@ let staged workspace shell =
     | None | Some (Hidden | Readonly) -> Overlay.added overlay [ { Tools.path; before; after } ]
   in
   let writable overlay path =
-    Result.bind (Tools.Path.of_string path) (fun (path : Tools.Path.t) ->
+    Result.bind (Tools.Path.of_rooted path) (fun (path : Tools.Path.t) ->
         match Tools.mounted (within overlay) path with
         | Some (Hidden | Readonly) -> Error (`Tools (Tools.Denied (path :> string)))
         | None | Some Scratch -> Ok path)
@@ -367,7 +371,7 @@ let staged workspace shell =
                            conflicts)),
                    overlay )))
     | Read path -> (
-        match Tools.Path.of_string path with
+        match Tools.Path.of_rooted path with
         | Error _ as denied -> Lwt.return (kept denied)
         | Ok path ->
             Lwt.map
@@ -414,7 +418,12 @@ let staged workspace shell =
                     @ List.concat_map
                         (fun (change : Tools.change) ->
                           Option.fold ~none:[]
-                            ~some:(Tools.search ~pattern ~glob ~path:(change.path :> string))
+                            ~some:(fun text ->
+                              match (Tools.place (change.path :> string), Tools.place glob) with
+                              | `Project, `Project -> Tools.search ~pattern ~glob ~path:(change.path :> string) text
+                              | `Root changed, `Root searched when String.equal changed searched ->
+                                  Tools.search ~pattern ~glob ~path:(change.path :> string) text
+                              | (`Project | `Root _), (`Project | `Root _) -> [])
                             change.after)
                         (unhidden overlay)))),
             overlay )
@@ -658,6 +667,15 @@ let interpret table handler program state (task : Value.task) =
       | Stopped rest -> (Stopped (rebuild rest), state)
       | Finished _ | Reached _ -> (outcome, state)
     in
+    let refused reason =
+      Lwt.return
+        ( Finished
+            (Error
+               (`Failed
+                 (Value.V_constr
+                    { constructor = { module_name = "Agent"; name = "Denied" }; arguments = [ V_string reason ] }))),
+          state )
+    in
     let called tool seen =
       let+ step = handler.perform tool pc state in
       let stamped value = Value.labelled (Value.sources tool) (seen value) in
@@ -683,7 +701,18 @@ let interpret table handler program state (task : Value.task) =
           | Finished (Error (`Interp _ | `Exhausted)) | Reached _ -> outcome
           | Stopped rest -> Stopped (Labelled { sources; task = rest })),
           state )
-    | Tool tool -> called tool Fun.id
+    | Tool tool -> (
+        match
+          List.find_map
+            (fun checked -> Result.fold ~ok:(fun _ -> None) ~error:Option.some checked)
+            (match tool with
+            | Read path | Write { path; _ } | Edit { path; _ } | Grep { glob = path; _ } ->
+                [ Kernel.Table.ambient table path ]
+            | Merge patches -> List.map (fun (patch : Value.patch) -> Kernel.Table.merged table patch.file) patches
+            | Shell _ | Call _ | Enter _ | Leave -> [])
+        with
+        | None -> called tool Fun.id
+        | Some reason -> refused reason)
     | Held { handle; presented; tool } -> (
         let inside (directory : Tools.Path.t) path = (directory :> string) ^ "/" ^ path in
         let placed (reached : Kernel.Object.t) (tool : Value.tool) =
@@ -733,14 +762,7 @@ let interpret table handler program state (task : Value.task) =
                   placed reached tool))
         with
         | Ok (tool, seen) -> called tool seen
-        | Error reason ->
-            Lwt.return
-              ( Finished
-                  (Error
-                     (`Failed
-                       (Value.V_constr
-                          { constructor = { module_name = "Agent"; name = "Denied" }; arguments = [ V_string reason ] }))),
-                state ))
+        | Error reason -> refused reason)
     | Hole hole -> Lwt.return (Reached hole, state)
     | And_then { callback; task } -> (
         let* outcome, state = interpret ~pc state task in

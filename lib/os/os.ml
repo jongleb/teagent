@@ -26,6 +26,7 @@ type view = {
 
 type t = {
   root : string;
+  roots : Tools.Root.t list;
   allows : view;
   skills : Lang.Skill.t list;
   saved : Lang.Skill.t list;
@@ -35,6 +36,7 @@ type t = {
 let granted ?(apis = []) root ~net =
   {
     root;
+    roots = [];
     allows =
       {
         offers = List.map snd calls;
@@ -339,7 +341,12 @@ let workspace os =
       seconds = os.allows.seconds;
       apis = os.allows.apis;
     }
-    (Tools.at os.root)
+    (Tools.binding os.roots (Tools.at os.root))
+
+let binding name directory os =
+  Result.map
+    (fun root -> ({ os with roots = os.roots @ [ root ] }, Tools.Root.path root))
+    (Tools.rooted (workspace os) ~name directory)
 
 let table os =
   let missing =
@@ -362,12 +369,13 @@ let table os =
        | [] -> []
        | apis -> Device.Catalog :: List.map (fun api -> Device.Api api) apis)
   |> Lang.Calls.taught (os.skills @ os.saved)
-  |> Lang.Calls.handing (Kernel.Table.of_named os.allows.handles)
+  |> Lang.Calls.handing
+       (Kernel.Table.of_named ~bound:(List.map (fun (root : Tools.Root.t) -> root.name) os.roots) os.allows.handles)
 
 let manual os =
   match os.allows.handles with [] -> Manual.text | _ :: _ -> Manual.text ^ "\n" ^ Manual.handles
 
-let ambient allows =
+let ambient os =
   let rights =
     List.concat_map
       (function
@@ -375,9 +383,10 @@ let ambient allows =
         | Write | Edit -> [ Write ]
         | Bash -> [ Exec ]
         | Run | Fetch | Model | Person -> [])
-      allows.offers
+      os.allows.offers
   in
   [ Kernel.Handle.granted Project rights; Kernel.Handle.granted Shell rights ]
+  @ List.map (fun root -> Kernel.Handle.granted (Under (Tools.Root.path root)) [ Read; Write ]) os.roots
 
 let granting handles os =
   let checked =
@@ -402,7 +411,7 @@ let granting handles os =
                         (fun found from ->
                           match found with Ok _ -> found | Error _ -> Kernel.Handle.derived ~from handle)
                         (Error "the OS holds nothing to derive it from")
-                        (ambient os.allows @ List.map snd named)))))
+                        (ambient os @ List.map snd named)))))
       (Ok os.allows.handles) handles
   in
   Result.bind checked (fun handles ->
@@ -469,11 +478,28 @@ let within ~parent os =
                Option.fold ~none:(Some name) ~some:(fun _ -> None)
                  (List.find_opt
                     (fun from -> Result.is_ok (Kernel.Handle.derived ~from handle))
-                    (ambient held @ List.map snd held.handles)))
+                    (ambient parent @ List.map snd held.handles)))
              asked.handles
          with
         | [] -> None
         | names -> Some ("it holds handles wider than the parent's: " ^ String.concat ", " names));
+        (match List.filter (fun root -> not (List.mem root parent.roots)) os.roots with
+        | [] -> None
+        | extra ->
+            Some
+              ("it binds roots the parent does not: "
+              ^ String.concat ", " (List.map (fun (root : Tools.Root.t) -> root.name) extra)));
+        (match
+           List.filter
+             (fun skill ->
+               not
+                 (List.exists
+                    (fun other -> String.equal (Lang.Skill.source other) (Lang.Skill.source skill))
+                    (parent.skills @ parent.saved)))
+             (os.skills @ os.saved)
+         with
+        | [] -> None
+        | extra -> Some ("it knows skills the parent does not: " ^ String.concat ", " (List.map Lang.Skill.name extra)));
       ]
   in
   match wider with
@@ -580,7 +606,7 @@ let exposure os calls =
   | (_ :: _ as reads), (_ :: _ as inward), (_ :: _ as outward) -> Some { reads; inward; outward }
   | _ -> None
 
-let abi = 3
+let abi = 4
 
 let imaged version os =
   let texts strings = `List (List.map (fun text -> `String text) strings) in
@@ -632,37 +658,38 @@ let imaged version os =
                ("rules", texts (List.map (fun (rules, _) -> Lang.Skill.source rules) os.rules));
              ]
              @
+             let handles =
+               ( "handles",
+                 `List
+                   (List.map
+                      (fun (name, (handle : Kernel.Handle.t)) ->
+                        `Assoc
+                          [
+                            ("name", `String name);
+                            (match handle.reaches with
+                            | Project -> ("fs", `String ".")
+                            | Under directory -> ("fs", `String (directory :> string))
+                            | Shell -> ("shell", `Null));
+                            ("rights", texts (List.map Kernel.Right.name handle.rights));
+                          ])
+                      os.allows.handles) )
+             and roots = ("roots", texts (List.map (fun (root : Tools.Root.t) -> root.name) os.roots)) in
              match version with
              | 2 -> []
-             | _ ->
-                 [
-                   ( "handles",
-                     `List
-                       (List.map
-                          (fun (name, (handle : Kernel.Handle.t)) ->
-                            `Assoc
-                              [
-                                ("name", `String name);
-                                (match handle.reaches with
-                                | Project -> ("fs", `String ".")
-                                | Under directory -> ("fs", `String (directory :> string))
-                                | Shell -> ("shell", `Null));
-                                ("rights", texts (List.map Kernel.Right.name handle.rights));
-                              ])
-                          os.allows.handles) );
-                 ]))))
+             | 3 -> [ handles ]
+             | _ -> [ handles; roots ]))))
 
 let image os = imaged abi os
 
 let replays ~abi:logged ~image:recorded os =
-  match (logged, os.allows.handles) with
-  | 2, _ :: _ ->
-      Error "the log speaks ABI 2, which has no handles, and this OS grants handles"
-  | (2 | 3), _ -> (
+  match (logged, os.allows.handles, os.roots) with
+  | 2, _ :: _, _ -> Error "the log speaks ABI 2, which has no handles, and this OS grants handles"
+  | 3, _, _ :: _ -> Error "the log speaks ABI 3, which has no roots, and this OS binds roots"
+  | (2 | 3 | 4), _, _ -> (
       match String.equal (imaged logged os) recorded with
       | true -> Ok os
       | false ->
           Error
             ("the log was made on image " ^ recorded ^ ", and this OS is image " ^ imaged logged os
            ^ " under ABI " ^ string_of_int logged))
-  | _, _ -> Error (Printf.sprintf "the log speaks ABI %d, and this teagent replays ABI 2 and 3" logged)
+  | _, _, _ -> Error (Printf.sprintf "the log speaks ABI %d, and this teagent replays ABI 2 to 4" logged)

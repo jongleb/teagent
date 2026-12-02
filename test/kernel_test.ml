@@ -126,8 +126,46 @@ let () =
         && List.map (fun ({ agent; _ } : Session.event) -> agent) killed = chain open_
     | _, _ -> false
   in
-  let property ?(count = 300) name generator check =
-    QCheck2.Test.check_exn ~rand:(Random.State.make [| 7 |]) (QCheck2.Test.make ~count ~name generator check)
+  let written file text =
+    let rec made directory =
+      match Sys.file_exists directory with
+      | true -> ()
+      | false ->
+          made (Filename.dirname directory);
+          Sys.mkdir directory 0o755
+    in
+    made (Filename.dirname file);
+    Out_channel.with_open_text file (fun channel -> Out_channel.output_string channel text)
+  in
+  let walled () =
+    let base = Unix.realpath (Filename.temp_dir "teagent-roots" "") in
+    let inside = Filename.concat base in
+    List.iter
+      (fun (file, text) -> written (inside file) text)
+      [
+        ("project/a.txt", "PROJECT\n");
+        ("widgets/in.txt", "INSIDE\n");
+        ("widgets/sub/f.txt", "INSIDE\n");
+        ("widgets/private/x.txt", "SECRET\n");
+        ("widgets/.env", "SECRET\n");
+        ("widgets/.git/config", "SECRET\n");
+        ("outside/secret.txt", "SECRET\n");
+      ];
+    Unix.symlink (inside "outside") (inside "widgets/out");
+    Unix.symlink (inside "outside/secret.txt") (inside "widgets/outfile");
+    Unix.symlink (inside "widgets/sub") (inside "widgets/inlink");
+    let os =
+      Result.bind (Os.binding "widgets" (inside "widgets") (Os.granted (inside "project") ~net:[]))
+        (fun (os, widgets) ->
+          Result.map (Os.only [ Os.Run ])
+            (Os.granting
+               [ ("layer", handle (Under widgets) [ Read; Write ]); ("project", handle Project [ Read ]) ]
+               (Os.mounting [ (Result.get_ok (Tools.Path.of_rooted "/widgets/private"), Tools.Hidden) ] os)))
+    in
+    (base, Result.get_ok os)
+  in
+  let property ?(count = 300) ?print name generator check =
+    QCheck2.Test.check_exn ~rand:(Random.State.make [| 7 |]) (QCheck2.Test.make ~count ?print ~name generator check)
   in
   let right = QCheck2.Gen.oneof_list Kernel.Right.[ Read; Write; Exec ] in
   let rights = QCheck2.Gen.(list_size (int_bound 3) right) in
@@ -254,6 +292,110 @@ let () =
            when settled report events && Unix.gettimeofday () -. started < 5. ->
              None
          | _ -> Some "jobs: a kill did not stop a session blocked on a command at once");
+        (let base, os = walled () in
+         match
+           ran os
+             (program "(List String)"
+                "readIn project \"a.txt\"\n\
+                \        |> andThen (\\text -> writeIn layer \"sub/w.elm\" text)\n\
+                \        |> andThen (\\_ -> grepIn layer { pattern = \"PROJECT\", glob = \"**/*.elm\" })\n\
+                \        |> map (List.map .path)")
+         with
+         | Ok (Ok (Finished (Ok (V_list [ V_string "sub/w.elm" ])), overlay)) -> (
+             match
+               ( List.map (fun (change : Tools.change) -> (change.path :> string)) (Handler.Overlay.changes overlay),
+                 Lwt_main.run (Tools.commit (Os.workspace os) (Handler.Overlay.changes overlay)) )
+             with
+             | [ "/widgets/sub/w.elm" ], Ok ()
+               when In_channel.with_open_text (Filename.concat base "widgets/sub/w.elm") In_channel.input_all
+                    = "PROJECT\n" ->
+                 None
+             | _ -> Some "roots: a write through a handle on a root was not staged or committed there")
+         | _ -> Some "roots: reading the project and writing a root through handles went wrong");
+        (let base, _ = walled () in
+         let inside = Filename.concat base in
+         let os, _ =
+           Result.get_ok (Os.binding "widgets" (inside "widgets") (Os.granted (inside "project") ~net:[]))
+         in
+         match
+           ( ran os (program "String" "read \"/widgets/in.txt\""),
+             ran os (program "()" "write \"/widgets/in.txt\" \"x\""),
+             ran os (program "String" "read \"a.txt\"") )
+         with
+         | ( Ok (Ok (Finished read, _)),
+             Ok (Ok (Finished write, overlay)),
+             Ok (Ok (Finished (Ok (V_string "PROJECT\n")), _)) )
+           when denied read && denied write && Handler.Overlay.changes overlay = [] ->
+             None
+         | _ -> Some "roots: an ambient call reached a bound root");
+        (let base, _ = walled () in
+         let inside = Filename.concat base in
+         Sys.mkdir (inside "project/inner") 0o755;
+         let plain = Os.granted (inside "project") ~net:[] in
+         match
+           ( Os.binding "Widgets" (inside "widgets") plain,
+             Os.binding "inner" (inside "project/inner") plain,
+             Os.binding "around" base plain,
+             Os.binding "nowhere" (inside "missing") plain,
+             Result.bind (Os.binding "w" (inside "widgets") plain) (fun (os, _) ->
+                 Os.binding "w" (inside "outside") os),
+             Result.bind (Os.binding "w" (inside "widgets") plain) (fun (os, _) ->
+                 Os.binding "v" (inside "widgets/sub") os) )
+         with
+         | Error _, Error _, Error _, Error _, Error _, Error _ -> None
+         | _ -> Some "roots: a bad name, an overlapping or missing directory, or a taken name was bound");
+        (let base, os = walled () in
+         let plain = Os.granted (Filename.concat base "project") ~net:[] |> Os.only [ Os.Run ] in
+         let skilled =
+           Os.taught
+             [ Result.get_ok (Lang.Skill.of_source ~name:"Extra" "module Extra exposing (x)\n\n\nx : Int\nx =\n    1\n") ]
+             os
+         in
+         match
+           ( Os.within ~parent:os (Os.keeping [ "project" ] os),
+             Os.within ~parent:plain (Os.keeping [] os),
+             Os.within ~parent:os skilled,
+             Os.replays ~abi:3 ~image:(Os.image os) os,
+             Os.replays ~abi:4 ~image:(Os.image os) os )
+         with
+         | Ok _, Error rooted, Error taught, Error _, Ok _
+           when holds "roots" rooted && holds "skills" taught ->
+             None
+         | _ -> Some "roots: Os.within let a child bind a root or know a skill its parent lacks, or ABI 3 took roots");
+        (match (Os.manual (Os.granted "/w" ~net:[]), Os.manual (snd (walled ()))) with
+         | plain, handed when String.equal plain Manual.text && holds "## Handles" handed -> None
+         | _ -> Some "manual: the handles section shows without handles, or not with them");
+        (let _, os = walled () in
+         let effects = ref [] in
+         let counting =
+           {
+             Handler.perform =
+               (fun tool _ () ->
+                 effects := tool :: !effects;
+                 Lwt.return (Handler.Performed (Ok Value.V_unit, ())));
+           }
+         in
+         let forged =
+           program "()"
+             "let\n\
+             \        mixed =\n\
+             \            duplicate\n\
+             \                (\\lr -> { read = lr.read, write = lr.write, p = duplicate (\\pr -> { read = pr.read, write = lr.write }) project })\n\
+             \                layer\n\
+             \    in\n\
+             \    succeed ()"
+         in
+         match
+           ( Run.compiled (Os.table os) forged,
+             fst
+               (Lwt_main.run
+                  (Handler.interpret (Lang.Calls.handles (Os.table os)) counting
+                     (Interp.load ~budget:(Total 1000) [])
+                     ()
+                     (Held { handle = 2; presented = [ Read; Write ]; tool = Write { path = "a.txt"; content = "x" } }))) )
+         with
+         | Ok _, Finished result when denied result && !effects = [] -> None
+         | _ -> Some "known issue: the forged project handle no longer compiles, or its write is not refused at run time");
         (match In_channel.with_open_text "sessions/abi3.jsonl" In_channel.input_lines with
         | header :: lines -> (
             let os =
@@ -276,6 +418,31 @@ let () =
                 | _ -> Some "abi: the session logged under ABI 3 no longer replays exactly")
             | _ -> Some "abi: the session logged under ABI 3 names another ABI or image; bump Os.abi or log it again")
         | [] -> Some "abi: the ABI 3 session is empty");
+        (match In_channel.with_open_text "sessions/abi4.jsonl" In_channel.input_lines with
+        | header :: lines -> (
+            let base, _ = walled () in
+            let os =
+              Result.get_ok
+                (Result.bind
+                   (Os.binding "widgets" (Filename.concat base "widgets") (Os.granted (Filename.concat base "project") ~net:[]))
+                   (fun (os, widgets) ->
+                     Result.map (Os.only [ Os.Run ])
+                       (Os.granting [ ("layer", handle (Under widgets) [ Read; Write ]); ("project", handle Project [ Read ]) ] os)))
+            in
+            match
+              ( Yojson.Safe.from_string header,
+                List.map (fun line -> Driver.event_of_json (Yojson.Safe.from_string line)) lines )
+            with
+            | `Assoc [ ("task", `String _); ("directory", _); ("abi", `Int abi); ("image", `String image) ], decoded
+              when Result.is_ok (Os.replays ~abi ~image os) -> (
+                let recorded = List.filter_map Result.to_option decoded in
+                match within (unlimited os) (Driver.replayed os recorded) with
+                | { ending = Ok "Done: sub/w.elm."; _ }, events
+                  when List.length recorded = List.length decoded && logged events = recorded ->
+                    None
+                | _ -> Some "abi: the session logged under ABI 4 no longer replays exactly")
+            | _ -> Some "abi: the session logged under ABI 4 names another ABI or image; bump Os.abi or log it again")
+        | [] -> Some "abi: the ABI 4 session is empty");
       ]
   in
   let checks =
@@ -316,7 +483,7 @@ let () =
                        Leave;
                      ]))
             (fun (handles, number, presented, tool) ->
-              let table = Kernel.Table.of_named (List.mapi (fun index handle -> ("h" ^ string_of_int index, handle)) handles) in
+              let table = Kernel.Table.of_named ~bound:[] (List.mapi (fun index handle -> ("h" ^ string_of_int index, handle)) handles) in
               let effects = ref [] in
               let counting =
                 {
@@ -394,6 +561,125 @@ let () =
               in
               let parent = entered outer Handler.Overlay.empty in
               (not (refused parent)) || refused (entered inner parent)) );
+      ( "no path leaves the root of its handle",
+        fun () ->
+          let base, os = walled () in
+          let inside = Filename.concat base in
+          let table = Lang.Calls.handles (Os.table os) in
+          let staged = Handler.staged (Os.workspace os) Handler.Open in
+          let program = Interp.load ~budget:(Total 1000) [] in
+          let snapshot how =
+            let rec files directory =
+              List.concat_map
+                (fun name ->
+                  let file = Filename.concat directory name in
+                  match (Unix.lstat file).st_kind with
+                  | S_DIR -> files file
+                  | S_REG -> [ (file, In_channel.with_open_text file In_channel.input_all) ]
+                  | S_LNK | S_CHR | S_BLK | S_FIFO | S_SOCK -> [ (file, "link") ])
+                (List.sort String.compare (Array.to_list (Sys.readdir directory)))
+            in
+            List.filter
+              (fun (file, text) ->
+                match how with
+                | `Held -> (not (String.starts_with ~prefix:(inside "widgets/") file)) || holds "SECRET" text
+                | `Ambient -> not (String.starts_with ~prefix:(inside "project/") file))
+              (files base)
+          in
+          let segment =
+            QCheck2.Gen.oneof_list
+              [ ".."; "."; ""; "sub"; "out"; "outfile"; "inlink"; "in.txt"; "f.txt"; "new.txt"; "\xc3\xa9";
+                "\xef\xbc\x8e\xef\xbc\x8e"; "%2e%2e"; "\xe2\x80\xa5"; "private"; "PRIVATE"; "x.txt"; ".env";
+                ".git"; "config"; "secret.txt"; "widgets"; "~"; "a.txt" ]
+          in
+          let written_path =
+            QCheck2.Gen.map2
+              (fun prefix segments -> prefix ^ String.concat "/" segments)
+              (QCheck2.Gen.oneof_list
+                 [ ""; ""; "/"; "/widgets/"; inside "outside/"; inside "project/"; inside "widgets/"; "../" ])
+              QCheck2.Gen.(list_size (int_range 1 4) segment)
+          in
+          property "no path leaves the root of its handle" ~count:400
+            ~print:(fun (how, kind, written) ->
+              Printf.sprintf "%s %d %S" (match how with `Held -> "held" | `Ambient -> "ambient") kind written)
+            QCheck2.Gen.(
+              triple (oneof_list [ `Held; `Ambient ]) (int_bound 3) written_path)
+            (fun (how, kind, written) ->
+              let walls = snapshot how in
+              let tool : Value.tool =
+                match kind with
+                | 0 -> Read written
+                | 1 -> Write { path = written; content = "W\n" }
+                | 2 -> Edit { path = written; old = "INSIDE"; new_ = "EDITED" }
+                | _ -> Grep { pattern = "."; glob = written }
+              in
+              let outcome, overlay =
+                Lwt_main.run
+                  (Handler.interpret table staged program Handler.Overlay.empty
+                     (match how with
+                     | `Held -> Held { handle = 1; presented = [ Read; Write ]; tool }
+                     | `Ambient -> Tool tool))
+              in
+              let shown =
+                match outcome with
+                | Finished (Ok value) -> Value.to_elm value
+                | Finished (Error _) | Stopped _ | Reached _ -> ""
+              in
+              let _committed : (unit, _) result =
+                Lwt_main.run (Tools.commit (Os.workspace os) (Handler.Overlay.changes overlay))
+              in
+              (not (holds "SECRET" shown))
+              && (match how with `Held -> not (holds "PROJECT" shown) | `Ambient -> not (holds "INSIDE" shown))
+              && snapshot how = walls
+              && List.for_all
+                   (fun (change : Tools.change) ->
+                     match how with
+                     | `Held -> String.starts_with ~prefix:"/widgets/" (change.path :> string)
+                     | `Ambient -> not (String.starts_with ~prefix:"/" (change.path :> string)))
+                   (Handler.Overlay.changes overlay)) );
+      ( "writing through a handle without write is refused before any effect",
+        fun () ->
+          let widgets = Kernel.Object.Under (Result.get_ok (Tools.Path.of_rooted "/widgets")) in
+          property "writing through a handle without write is refused before any effect"
+            QCheck2.Gen.(
+              quad rights rights (oneof_list [ "a.txt"; "w.elm"; "/widgets/w.elm"; "../a.txt" ])
+                (oneof_list [ `Project; `Layer; `Ambient; `Merged ]))
+            (fun (granted, presented, written, how) ->
+              let layer = handle widgets granted in
+              let table = Kernel.Table.of_named ~bound:[ "widgets" ] [ ("layer", layer); ("project", handle Project [ Read ]) ] in
+              let effects = ref [] in
+              let counting =
+                {
+                  Handler.perform =
+                    (fun tool _ () ->
+                      effects := tool :: !effects;
+                      Lwt.return (Handler.Performed (Ok Value.V_unit, ())));
+                }
+              in
+              let write : Value.tool = Write { path = written; content = "x" } in
+              let task : Value.task =
+                match how with
+                | `Project -> Held { handle = 2; presented; tool = write }
+                | `Layer -> Held { handle = 1; presented; tool = write }
+                | `Ambient -> Tool write
+                | `Merged -> Tool (Merge [ { file = written; base = None; content = Some "x" } ])
+              in
+              let writes = List.mem Kernel.Right.Write layer.rights in
+              let allowed =
+                match how with
+                | `Project -> false
+                | `Layer -> writes && List.mem Kernel.Right.Write presented
+                | `Ambient -> not (String.starts_with ~prefix:"/widgets/" written)
+                | `Merged -> writes || not (String.starts_with ~prefix:"/widgets/" written)
+              in
+              match
+                ( allowed,
+                  fst (Lwt_main.run (Handler.interpret table counting (Interp.load ~budget:(Total 1000) []) () task)),
+                  !effects )
+              with
+              | true, Finished (Ok _), [ _ ] -> true
+              | false, Finished result, [] -> denied result
+              | _, _, _ -> false) );
       ( "a child job's OS is never wider than its parent's",
         fun () ->
           let base = Result.get_ok (handed "/w") in

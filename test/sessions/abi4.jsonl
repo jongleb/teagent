@@ -1,0 +1,13 @@
+{"task":"Copy a.txt into a widget.","directory":"/project","abi":4,"image":"08de10d2e65f7b83db5d2e7d7f5ec209c0b2d7085f558b65aa35e7699e866187"}
+{"wrote":"Writing the widget.\n\n```elm\nmodule Main exposing (main)\n\nimport Agent exposing (..)\n\n\nmain : Task IoErr (List String)\nmain =\n    readIn project \"a.txt\"\n        |> andThen (\\text -> spawn [] (writeIn layer \"sub/w.elm\" text))\n        |> andThen (\\child -> merge child |> mapErr (\\_ -> Conflict \"sub/w.elm\"))\n        |> andThen (\\_ -> grepIn layer { pattern = \"PROJECT\", glob = \"**/*.elm\" })\n        |> map (List.map .path)\n```\n"}
+{"performed":{"tool":{"read":"a.txt"},"result":{"ok":{"string":"PROJECT\n"}},"staged":[]}}
+{"performed":{"tool":{"enter":[]},"result":{"ok":{"unit":null}},"staged":[]}}
+{"performed":{"tool":{"write":{"path":"/widgets/sub/w.elm","content":"PROJECT\n"}},"result":{"ok":{"unit":null}},"staged":[{"path":"/widgets/sub/w.elm","before":null,"after":"PROJECT\n"}]}}
+{"performed":{"tool":{"leave":null},"result":{"ok":{"list":[{"record":{"base":{"constr":{"module":"Maybe","name":"Nothing","arguments":[]}},"content":{"constr":{"module":"Maybe","name":"Just","arguments":[{"string":"PROJECT\n"}]}},"path":{"string":"/widgets/sub/w.elm"}}}]}},"staged":[]}}
+{"performed":{"tool":{"merge":[{"file":"/widgets/sub/w.elm","base":null,"content":"PROJECT\n"}]},"result":{"ok":{"unit":null}},"staged":[{"path":"/widgets/sub/w.elm","before":null,"after":"PROJECT\n"}]}}
+{"performed":{"tool":{"grep":{"pattern":"PROJECT","glob":"/widgets/**/*.elm"}},"result":{"ok":{"list":[{"record":{"line":{"number":1.0},"path":{"string":"/widgets/sub/w.elm"},"text":{"string":"PROJECT"}}}]}},"staged":[]}}
+{"staged":"--- /dev/null\n+++ /widgets/sub/w.elm\n@@ -0,0 +1,1 @@\n+PROJECT\n"}
+{"decided":"apply"}
+{"committed":["/widgets/sub/w.elm"]}
+{"ran":"main finished with:\n[ \"sub/w.elm\" ]"}
+{"answered":"Done: sub/w.elm."}

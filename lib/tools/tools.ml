@@ -2,10 +2,29 @@ open Lwt.Syntax
 
 type error = Not_found of string | Denied of string | Conflict of string
 
+let place written =
+  match String.split_on_char '/' written with
+  | "" :: name :: _
+    when String.length name > 0
+         && (match name.[0] with 'a' .. 'z' -> true | _ -> false)
+         && String.for_all (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true | _ -> false) name ->
+      `Root name
+  | _ -> `Project
+
 module Path = struct
   type t = string
 
-  let of_string written =
+  let rec of_rooted written =
+    match (place written, String.split_on_char '/' written) with
+    | `Root _, [ _; _ ] -> Ok written
+    | `Root name, _ :: _ :: rest ->
+        Result.bind (of_string (String.concat "/" rest)) (fun inside ->
+            match String.equal ("/" ^ name ^ "/" ^ inside) written with
+            | true -> Ok written
+            | false -> Error (`Tools (Denied written)))
+    | `Root _, ([] | [ _ ]) | `Project, _ -> of_string written
+
+  and of_string written =
     let parts =
       List.filter
         (fun part -> not (String.equal part "" || String.equal part "."))
@@ -62,7 +81,13 @@ type limits = {
   seconds : int;
   apis : Api.t list;
 }
-type t = { root : string; limits : limits }
+module Root = struct
+  type t = { name : string; directory : string }
+
+  let path root = "/" ^ root.name
+end
+
+type t = { root : string; roots : Root.t list; limits : limits }
 
 let at root =
   {
@@ -70,8 +95,27 @@ let at root =
       (match Filename.is_relative root with
       | true -> Filename.concat (Sys.getcwd ()) root
       | false -> root);
+    roots = [];
     limits = { mounts = []; reads = Anywhere; net = []; seconds = 1800; apis = [] };
   }
+
+let rooted workspace ~name directory =
+  let apart one other =
+    not (String.equal one other || String.starts_with ~prefix:(one ^ "/") other || String.starts_with ~prefix:(other ^ "/") one)
+  in
+  match (place ("/" ^ name), List.exists (fun (root : Root.t) -> String.equal root.name name) workspace.roots) with
+  | `Project, _ -> Error (name ^ " is not a name for a root: write it as lowerCamelCase")
+  | `Root _, true -> Error ("two roots are called " ^ name)
+  | `Root _, false -> (
+      match (Unix.realpath directory, Unix.realpath workspace.root) with
+      | exception Unix.Unix_error _ -> Error ("there is no directory " ^ directory)
+      | real, _ when not (Sys.is_directory real) -> Error (directory ^ " is not a directory")
+      | real, project
+        when List.for_all (apart real) (project :: List.map (fun (root : Root.t) -> root.directory) workspace.roots) ->
+          Ok { Root.name; directory = real }
+      | _, _ -> Error (directory ^ " overlaps the project or another root"))
+
+let binding roots workspace = { workspace with roots }
 
 let dotenv name =
   let name = String.lowercase_ascii name in
@@ -114,10 +158,20 @@ let mounting mounts workspace =
 
 let located workspace access (path : Path.t) =
   let denied = Error (`Tools (Denied (path :> string))) in
-  match Unix.realpath workspace.root with
+  let base, prefix, parts =
+    match (place path, String.split_on_char '/' path) with
+    | `Root name, _ :: _ :: parts ->
+        ( Option.map
+            (fun (root : Root.t) -> root.directory)
+            (List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots),
+          "/" ^ name ^ "/",
+          parts )
+    | `Root _, ([] | [ _ ]) | `Project, _ -> (Some workspace.root, "", String.split_on_char '/' path)
+  in
+  match Option.map Unix.realpath base with
   | exception Unix.Unix_error _ -> Error (`Tools (Not_found (path :> string)))
-  | root ->
-      let parts = String.split_on_char '/' (path :> string) in
+  | None -> denied
+  | Some root ->
       let count = List.length parts in
       let resolved kept =
         match
@@ -133,10 +187,10 @@ let located workspace access (path : Path.t) =
           | true ->
               Result.fold
                 ~ok:(fun (inside : Path.t) ->
-                  match (access, mounted workspace inside) with
+                  match (access, mounted workspace (prefix ^ inside)) with
                   | _, Some Hidden | `Writing, Some (Readonly | Scratch) -> denied
                   | `Reading, (None | Some (Readonly | Scratch)) | `Writing, None ->
-                      Ok (Filename.concat root (inside :> string)))
+                      Ok (root, Filename.concat root (inside :> string)))
                 ~error:(fun _ -> denied)
                 (Path.of_string
                    (String.sub real (String.length root + 1)
@@ -157,7 +211,7 @@ let failed path = function
 let read workspace (path : Path.t) =
   match located workspace `Reading path with
   | Error _ as denied -> Lwt.return denied
-  | Ok file ->
+  | Ok (_, file) ->
       Lwt.catch
         (fun () -> Lwt.map Result.ok (Lwt_io.with_file ~mode:Lwt_io.Input file Lwt_io.read))
         (fun problem -> Lwt.return (Error (failed path problem)))
@@ -187,7 +241,7 @@ let stored shown file content =
 let write workspace (path : Path.t) content =
   match located workspace `Writing path with
   | Error _ as denied -> Lwt.return denied
-  | Ok file -> stored (path :> string) file content
+  | Ok (_, file) -> stored (path :> string) file content
 
 let keep workspace ~name content =
   match
@@ -214,11 +268,10 @@ let placed workspace change =
   | None -> (
       match located workspace `Writing change.path with
       | Error _ as denied -> Lwt.return denied
-      | Ok file ->
+      | Ok (root, file) ->
           Lwt.catch
             (fun () ->
               let* () = Lwt_unix.unlink file in
-              let root = Unix.realpath workspace.root in
               let rec emptied directory =
                 match String.starts_with ~prefix:(root ^ "/") directory with
                 | false -> Lwt.return (Ok ())
@@ -401,7 +454,15 @@ let rec walked root relative =
   Lwt.return (List.concat nested)
 
 let grep workspace ~pattern ~glob =
-  let* candidates = walked workspace.root "" in
+  let* candidates =
+    match place glob with
+    | `Project -> walked workspace.root ""
+    | `Root name ->
+        Option.fold ~none:(Lwt.return [])
+          ~some:(fun (root : Root.t) ->
+            Lwt.map (List.map (fun (path, stats) -> ("/" ^ name ^ "/" ^ path, stats))) (walked root.directory ""))
+          (List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots)
+  in
   Lwt.map List.concat
     (Lwt_list.map_s
        (fun (path, _) ->
@@ -579,7 +640,8 @@ let contained workspace staged command =
       let secrets =
         existing
           (workspace.root
-          :: home
+          :: List.map (fun (root : Root.t) -> root.directory) workspace.roots
+          @ home
                [ ".ssh"; ".aws"; ".gnupg"; ".netrc"; ".config/gh"; ".docker"; ".kube";
                  ".git-credentials"; ".npmrc"; ".pypirc"; ".teagent"; ".claude"; ".codex";
                  "Library/Keychains"; ".config/gcloud"; ".azure"; ".cargo/credentials";

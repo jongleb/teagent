@@ -646,7 +646,7 @@ let event_of_json (json : Yojson.Safe.t) =
                  | `String text ->
                      Result.map_error
                        (fun _ -> "not a recorded path: " ^ text)
-                       (Result.map (fun path -> path :: rest) (Tools.Path.of_string text))
+                       (Result.map (fun path -> path :: rest) (Tools.Path.of_rooted text))
                  | other -> Error ("not a recorded path: " ^ Yojson.Safe.to_string other)))
            paths (Ok []))
   | `Assoc [ ("committed", `String reason) ] -> Ok (Committed (Error reason))
@@ -674,7 +674,7 @@ let event_of_json (json : Yojson.Safe.t) =
                          in
                          match change with
                          | `Assoc [ ("path", `String path); ("before", before); ("after", after) ] -> (
-                             match (Tools.Path.of_string path, text before, text after) with
+                             match (Tools.Path.of_rooted path, text before, text after) with
                              | Ok path, Ok before, Ok after ->
                                  Ok ({ Tools.path; before; after } :: rest)
                              | Error _, _, _ ->

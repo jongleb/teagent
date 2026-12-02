@@ -13,7 +13,7 @@ end
 module Object : sig
   type t =
     | Project  (** Every file of the project. *)
-    | Under of Tools.Path.t  (** The files under one directory of the project. *)
+    | Under of Tools.Path.t  (** The files under one directory of the project or of a bound root. *)
     | Shell  (** The session's shell. *)
 end
 
@@ -26,12 +26,14 @@ module Handle : sig
   val derived : from:t -> t -> (t, string) result
 end
 
-(** The handles one OS grants by name, numbered from 1 in order. *)
+(** The handles one OS grants by name, numbered from 1 in order, and the roots it binds. *)
 module Table : sig
   type t
 
   val empty : t
-  val of_named : (string * Handle.t) list -> t
+  val of_named : bound:string list -> (string * Handle.t) list -> t
   val named : t -> (string * Handle.t) list
+  val ambient : t -> string -> (string, string) result
+  val merged : t -> string -> (string, string) result
   val reached : t -> number:int -> presented:Right.t list -> Right.t -> (Object.t, string) result
 end

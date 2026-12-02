@@ -7,6 +7,9 @@ end
 
 module Object = struct
   type t = Project | Under of Tools.Path.t | Shell
+
+  let holds (directory : Tools.Path.t) path =
+    String.equal (directory :> string) path || String.starts_with ~prefix:((directory :> string) ^ "/") path
 end
 
 module Handle = struct
@@ -31,10 +34,10 @@ module Handle = struct
   let derived ~from handle =
     let reach =
       match (from.reaches, handle.reaches) with
-      | Project, (Project | Under _) | Shell, Shell -> `Inside
-      | Under outer, Under inner
-        when String.equal (outer :> string) (inner :> string)
-             || String.starts_with ~prefix:((outer :> string) ^ "/") (inner :> string) ->
+      | Project, Project | Shell, Shell -> `Inside
+      | Project, Under inner -> (
+          match Tools.place (inner :> string) with `Project -> `Inside | `Root _ -> `Outside)
+      | Under outer, Under inner when Object.holds outer (inner :> string) ->
           `Inside
       | Under _, (Project | Under _) | (Project | Under _), Shell | Shell, (Project | Under _) -> `Outside
     in
@@ -48,17 +51,35 @@ module Handle = struct
 end
 
 module Table = struct
-  type t = (string * Handle.t) array
+  type t = { handles : (string * Handle.t) array; bound : string list }
 
-  let empty = [||]
-  let of_named named = Array.of_list named
-  let named table = Array.to_list table
+  let empty = { handles = [||]; bound = [] }
+  let of_named ~bound named = { handles = Array.of_list named; bound }
+  let named table = Array.to_list table.handles
+
+  let ambient table path =
+    match Tools.place path with
+    | `Root name when List.mem name table.bound -> Error ("only a handle reaches " ^ path)
+    | `Root _ | `Project -> Ok path
+
+  let merged table path =
+    Result.fold ~ok:Result.ok
+      ~error:(fun reason ->
+        Option.fold ~none:(Error reason)
+          ~some:(fun _ -> Ok path)
+          (Array.find_opt
+             (fun (_, (handle : Handle.t)) ->
+               match handle.reaches with
+               | Under directory -> List.mem Right.Write handle.rights && Object.holds directory path
+               | Project | Shell -> false)
+             table.handles))
+      (ambient table path)
 
   let reached table ~number ~presented right =
-    match number >= 1 && number <= Array.length table with
+    match number >= 1 && number <= Array.length table.handles with
     | false -> Error (Printf.sprintf "there is no handle numbered %d" number)
     | true -> (
-        let name, (handle : Handle.t) = table.(number - 1) in
+        let name, (handle : Handle.t) = table.handles.(number - 1) in
         match (List.mem right handle.rights, List.mem right presented) with
         | true, true -> Ok handle.reaches
         | false, _ ->

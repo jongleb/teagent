@@ -6,13 +6,17 @@ type error =
   | Denied of string  (** The path leaves the workspace, belongs to its tooling, or is not readable. *)
   | Conflict of string  (** The file is there, but the change does not fit it. *)
 
+(** Where a written path or glob points: the project, or [/name/...] a root the host binds. *)
+val place : string -> [ `Project | `Root of string ]
+
 (** A relative, normalized path inside the workspace and outside its tooling folders, at any
-    depth. [runner] names what runs or obeys the file outside the sandbox after the session,
-    such as git hooks, CI or other coding agents. *)
+    depth, or [/name/...] the same inside a bound root. [runner] names what runs or obeys the
+    file outside the sandbox after the session, such as git hooks, CI or other coding agents. *)
 module Path : sig
   type t = private string
 
   val of_string : string -> (t, [> `Tools of error ]) result
+  val of_rooted : string -> (t, [> `Tools of error ]) result
   val runner : t -> string option
 end
 
@@ -36,7 +40,16 @@ type limits = {
   apis : Api.t list;  (** HTTP APIs programs call with types; each is its own grant. *)
 }
 
+(** A directory outside the project that the host binds under a name; paths in it are [/name/...]. *)
+module Root : sig
+  type t = private { name : string; directory : string }
+
+  val path : t -> Path.t
+end
+
 val at : string -> t
+val rooted : t -> name:string -> string -> (Root.t, string) result
+val binding : Root.t list -> t -> t
 val limited : limits -> t -> t
 val mounting : (Path.t * mount) list -> t -> t
 val mounted : t -> Path.t -> mount option

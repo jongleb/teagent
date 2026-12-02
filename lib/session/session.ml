@@ -94,7 +94,7 @@ let driven job (world : Driver.world) ~on ~cancelled task =
         let* () =
           emitted
             {
-              read = List.filter_map (fun path -> Result.to_option (Tools.Path.of_string path)) read;
+              read = List.filter_map (fun path -> Result.to_option (Tools.Path.of_rooted path)) read;
               changed = List.sort_uniq compare (List.map (fun (change : Tools.change) -> change.path) staged);
             }
             (Logged event)

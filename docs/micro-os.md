@@ -306,7 +306,7 @@ killed, when it or a job above it goes past a quota, or when its seconds run out
 ends with it.
 
 `Session.within job` runs a session under a job: it charges interpreter steps (through
-`Run.fuel`), the tokens of each reply and each shell command. When the job ends, the session stops
+`Run.fuel`) and each shell command; the model server charges the tokens (below). When the job ends, the session stops
 at once, also while it waits on the model, the person, a consent or a command; a running command
 is terminated. Each process still open gets a `killed` event, innermost first, and nothing is
 delivered after them. A replay kills the job at the same place again, and so does `--replay`,
@@ -327,12 +327,44 @@ is what TeaIDE's Stop and budgets become (holes D55 and D56).
 | Roots: `/name/...` paths, binding, resolving and searching a root | `lib/tools` | 62 |
 | The check of plain calls against roots, `merge` into a root | `Kernel.Table`, `Handler.interpret` | 21 and 12 |
 | `Os.binding`, roots and skills in `Os.within`, the image of version 4 | `lib/os` | 30 |
+| Tokens held and given back | `Job.hold`, `Job.spend` | 15 |
+| The model server: hold, cut the limit, race a kill, charge | `lib/server` | 48, and 21 of interface |
+| The `call` right, `Server` objects, a call through a server handle | `lib/kernel`, `Handler.interpret` | 16 and 11 |
+| The model handle in the OS: ambient handle, the `Model` module it plugs, image of version 5 | `lib/os` | 24 |
 
 The per-call path that is new is about 120 lines: the table lookup, the handler's check, and the
 check of plain calls against roots, which lets every path through when the OS binds none. The
 rest runs when an OS or a job is made. A call through a handle costs 0.03 µs more than an ambient
 call at the median, through a handle on a root too (`bench/kernel_bench.exe`), against a target
 of 50 µs.
+
+### The model as a server (R-T166, first part)
+
+The model is the first server the host implements. `Server.Model.served ~longest turn` wraps
+the host's own call (TeaIDE's `Model.turn`; `Server.Model.of_llm` wraps teagent's client), which
+takes the most tokens the reply may write. Every turn through it is held against a job's tokens
+before it starts, cut to fit, raced against the job's end, and charged what it used:
+
+- `Server.Model.turn model job` for the host's own turns: TeaIDE's planner and critic (K2).
+- `Server.Model.asking model job` as a session's `world.ask`, for its turns, and in
+  `Handler.judging`, for its programs' `Model.judge` calls; before this, those calls counted
+  against nothing.
+
+Holding is the decision for R-T167: a turn holds an estimate of what it reads, a token per two
+bytes of prompt, plus up to `longest` written, as much as the job and every job above it have
+left, and the host's call gets the rest as its limit. So a reply cannot take a job past its
+tokens unless the prompt has more tokens than half its bytes, and the property test checks
+that. A turn that cannot hold its estimate and one more token ends the job with `Spent Tokens`:
+that is the job's own quota running out. The model's provider counts the input exactly only
+after the reply; counting it before would cost a request per turn.
+
+Programs reach the model through a handle when the OS grants one: `("model", granted (Server
+"model") [ Call ])`. Then `Model.judge model question answers` takes the handle first, and the
+plain `Model.judge question answers` is gone from that OS, so a sealed OS (`Os.only [ Run ]`)
+reaches the model only through what it was handed. A call through it is checked like
+`readIn`: it must be a `model.*` call and the copy must hold `call`. An OS without a model handle
+keeps the plain module, so nothing changes for it. The model handle derives from an OS that
+offers `Model`.
 
 ### How the next pieces attach
 
@@ -347,17 +379,18 @@ of 50 µs.
   also closes the known issue above, since the table then holds every copy. There is no seL4
   revocation tree: a handle goes away by `close` or by killing its job. Killing a child from a
   program comes with ports, through a handle on an object `Process` with the right `kill`.
-- **R-T166, servers the host writes.** `Device.Hosted` already pairs an OCaml handler with an Elm
-  module. R-T166 puts it behind an object `Server name` with the right `call`; the module's
-  functions take `Handle Server { r | call : Call }` and go through `through` like `readIn`.
-  `Fetch`, `Model` and `Person` move there too, and then `Os.only [ Run ]` leaves no ambient
-  authority at all.
+- **R-T166, servers the host writes.** Begun with the model (below). `Device.Hosted` already
+  pairs an OCaml handler with an Elm module; it goes behind an object `Server name` with the
+  right `call` the way the model did: the module's functions take `Handle Server { r | call :
+  Call }` and go through `through` like `readIn`. `Person` and `Fetch` are next, then the APIs;
+  after them `Os.only [ Run ]` leaves no ambient authority at all.
 - **R-T167, donated quotas.** A server answers a request in a child job of the caller's job, made
   with `Job.child` and the amount donated as its quota. Its steps, tokens and commands then count
   against the caller by construction, since a charge always goes up the tree. Decided 2026-12-02:
   a server whose donation runs out gets `Exhausted` as a value; a job is killed only when its own
   quota runs out. Tokens are reserved before a model call, by its `max_tokens`, and on the reply
   the job is charged what was used and the rest is given back, so one reply cannot overshoot.
+  The holding is built (`Job.hold`, `Job.spend`, used by the model server); donation is not.
 
 ### Open questions
 
@@ -370,5 +403,10 @@ of 50 µs.
 - A shell sees no root. A command that has to work on the person's layer, such as a formatter,
   would need the root in its clone; that is a handle with `exec` over a root, not built yet.
 - The profile JSON and the command line bind no roots; only a host does, through `Os.binding`.
+- A host turn through `Server.Model.turn` is metered and stoppable but not journaled: a journal
+  belongs to a session. Should the host's own turns get a journal of their own, so the planner
+  replays (Q2)?
+- The estimate of what a turn reads is a token per two bytes. Should the server ask the
+  provider's token count instead, at a request per turn, or keep the last turn's count?
 - Budgets are now both: the boot layer's count of calls belongs to the OS, the quota to the job,
   and each stops work on its own.

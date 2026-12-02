@@ -1,9 +1,9 @@
-# teagent ABI, version 4
+# teagent ABI, version 5
 
 This is the contract between a program, the runtime that performs its calls, and the log that
 records them. Another runtime that implements it can run the same programs, and a log written by
 one build replays under any build of the same version. The version is `Os.abi`; every session
-log names it on its first line. A build of version 4 also replays logs of versions 2 and 3 (see
+log names it on its first line. A build of version 5 also replays logs of versions 2 to 4 (see
 the end).
 
 The ABI has four parts: the call table, the JSON of values, the session log, and the image.
@@ -57,9 +57,11 @@ its rights, so a call that needs a right the handle lacks does not compile:
 type Handle object rights   -- built only by teagent
 type Fs                     -- the files of the project, of one directory in it, or of a root
 type Shell                  -- the session's shell
+type Server                 -- a server the host implements, such as the model
 type Read                   -- rights; no program can make one
 type Write
 type Exec
+type Call
 
 layer : Handle Fs { read : Read, write : Write }   -- one value per handle the OS grants
 
@@ -68,6 +70,8 @@ writeIn : Handle Fs { r | write : Write } -> String -> String -> Task IoErr ()
 editIn : Handle Fs { r | write : Write } -> { path : String, old : String, new : String } -> Task IoErr ()
 grepIn : Handle Fs { r | read : Read } -> { pattern : String, glob : String } -> Task IoErr (List Match)
 shellIn : Handle Shell { r | exec : Exec } -> String -> Task IoErr { out : String, code : Int }
+Model.judge : Handle Server { r | call : Call } -> String -> List String -> Task ModelErr String
+                            -- in place of the plain one, when the OS grants a model handle
 duplicate : (r -> s) -> Handle o r -> Handle o s
 ```
 
@@ -89,7 +93,8 @@ read a root.
 
 At run time the handle carries its number and the rights its copy kept. Before anything else,
 the runtime checks the number against the OS's table, and the right the call needs (`read` for
-`readIn` and `grepIn`, `write` for `writeIn` and `editIn`, `exec` for `shellIn`) against both the
+`readIn` and `grepIn`, `write` for `writeIn` and `editIn`, `exec` for `shellIn`, `call` for a
+server's call, which must also be one of that server's, `model.*` for the model) against both the
 table and the copy. A call that fails the check fails with `Denied` and reaches nothing: not the
 person's rules, not the budget, not the journal. A call that passes becomes the plain call of the
 table above, with the directory joined to its path, and goes on from there; the log records that
@@ -216,7 +221,8 @@ keys in this order:
  "handles": [{"name": "layer", "fs": "layers/x", "rights": ["read", "write"]},
              {"name": "project", "fs": ".", "rights": ["read"]},
              {"name": "sh", "shell": null, "rights": ["exec"]},
-             {"name": "widget", "fs": "/widgets", "rights": ["read", "write"]}],
+             {"name": "widget", "fs": "/widgets", "rights": ["read", "write"]},
+             {"name": "model", "server": "model", "rights": ["call"]}],
  "roots": ["widgets"]}
 ```
 
@@ -236,10 +242,11 @@ A new version is needed for any change to the call table (a call added, removed 
 a class changed), to the JSON of values, calls or events, to the meaning of an event, or to how
 the image is computed. The list of files other programs run is part of the
 version too. A change to a driver's or a skill's source changes only the image.
-`test/sessions/abi4.jsonl` is a session logged under version 4: a spawned child writes a root
-through a handle, and the parent merges it and searches the root. Every build of version 4 must
-replay it exactly. `test/sessions/abi3.jsonl` and `test/sessions/abi2.jsonl`, logged under
-versions 3 and 2, must replay exactly too.
+`test/sessions/abi5.jsonl` is a session logged under version 5: a program reads the project and
+asks `Model.judge` through the model handle. Every build of version 5 must replay it exactly.
+`test/sessions/abi4.jsonl` (a spawned child writes a root through a handle, and the parent
+merges it and searches the root), `abi3.jsonl` and `abi2.jsonl`, logged under versions 4, 3 and
+2, must replay exactly too.
 
 Before a program or the code for a hole runs, teagent looks at the calls it can reach. If it
 can read the project (`read`, `grep`, `shell`), take in text from outside (a driver call, a
@@ -279,3 +286,9 @@ Version 4 added roots: paths `/name/...` in calls, results and events, and `root
 A program sees nothing new. A build of version 4 replays a log of version 3 when the OS binds no
 roots and its image, computed as version 3 did, matches; an OS that binds roots refuses it with
 "the log speaks ABI 3, which has no roots".
+
+Version 5 added servers: the `Server` and `Call` types, handles on the model server (`"server":
+"model"` in `handles`), and the `Model` module whose `judge` takes such a handle, whose source is
+among the image's `drivers` when the OS grants one. A call through it is logged as the
+`model.judge` call it became. A build of version 5 replays a log of version 4 when the OS grants
+no server handle and its image, computed as version 4 did, matches.

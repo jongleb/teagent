@@ -57,6 +57,11 @@ promise. A job (`Job.t`) is a node of a tree: an OS, a quota, and the jobs under
 let root = Job.root ~clock:Lwt_unix.sleep os Job.Quota.unlimited
 let quota = Result.get_ok (Job.Quota.of_limits ~steps:5_000_000 ~tokens:200_000 ~seconds:600 ~shells:20)
 let maker = Result.get_ok (Job.child root maker_os quota)
+let model = Server.Model.served ~longest:16_000 host_turn
+let world =
+  { world with
+    ask = Server.Model.asking model maker;
+    handler = Handler.judging (Server.Model.asking model maker) world.handler }
 let report = Session.within maker world ~on task
 (* the Stop button *)
 let () = Job.kill maker "Stopped by the person"
@@ -64,8 +69,19 @@ let () = Job.kill maker "Stopped by the person"
 
 - `Job.child` refuses an OS wider than its parent's (`Os.within` says why) and caps each limit at
   the parent's. Every charge counts against the job and every job above it.
-- The session uses the job's OS in place of `world.os`. It charges interpreter steps, the tokens
-  of each model reply (read and written) and each shell command to the job.
+- The session uses the job's OS in place of `world.os`. It charges interpreter steps and each
+  shell command to the job.
+- Tokens are the model server's to charge. `Server.Model.served ~longest turn` wraps the host's
+  own model call, which takes a `~limit` on the tokens it may write. `Server.Model.asking model
+  job` is a `world.ask`, and `Handler.judging` takes it too, so the session's turns and its
+  programs' `Model.judge` calls both count. Each turn first holds its tokens in the job: an
+  estimate of what it reads (a token per two bytes of prompt) and up to `longest` written, cut
+  to what the job has left, and the cut is the `limit` the host's call gets. On the reply the
+  job is charged what the reply read and wrote, and the rest goes back. A turn that cannot hold
+  its estimate and one token ends the job with `Spent Tokens`. A plain `ask` that does not go
+  through the server is not counted.
+- `Server.Model.turn model job ~system messages` is the same turn for the host's own calls, such
+  as a planner's: it returns `Error (`Killed reason)` when the job ends before the reply.
 - A job ends when it is killed, when it or a job above it goes past a quota (`Spent Steps`,
   `Spent Tokens`, `Spent Shells`), or when its seconds run out (`Overtime`, timed by `clock`).
   Its whole subtree ends with it, and `Job.ended` resolves for each of them.

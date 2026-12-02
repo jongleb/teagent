@@ -364,6 +364,9 @@ let table os =
   |> Lang.Calls.taught (os.skills @ os.saved)
   |> Lang.Calls.handing (Kernel.Table.of_named os.allows.handles)
 
+let manual os =
+  match os.allows.handles with [] -> Manual.text | _ :: _ -> Manual.text ^ "\n" ^ Manual.handles
+
 let ambient allows =
   let rights =
     List.concat_map

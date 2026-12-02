@@ -19,4 +19,4 @@
 (library
  (name driver)
  (public_name teagent.driver)
- (libraries manual agent device os lang interp handler llm run tools value lwt yojson))
+ (libraries agent device os lang interp handler llm run tools value lwt yojson))

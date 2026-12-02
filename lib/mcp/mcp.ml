@@ -157,7 +157,7 @@ let handled program json =
             in scope; send the code for it with `fill`. What is under \"What a person has to \
             allow\" is asked of the user through your client, not of you; a client that cannot \
             ask them gets no.\n\n"
-          ^ Manual.text
+          ^ Os.manual program.os
           ^ "\n## The modules\n\nAgent, and drivers such as Fetch, which a program imports by \
              name (`import Fetch`):\n\n"
           ^ Lang.Calls.source (Os.table program.os))

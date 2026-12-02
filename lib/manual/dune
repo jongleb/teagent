@@ -1,12 +1,14 @@
 (rule
  (target manual.ml)
- (deps Manual.md)
+ (deps Manual.md Handles.md)
  (action
   (with-stdout-to
    manual.ml
    (progn
     (echo "let text = {md|")
     (cat Manual.md)
+    (echo "|md}\n\nlet handles = {md|")
+    (cat Handles.md)
     (echo "|md}\n")))))
 
 (library

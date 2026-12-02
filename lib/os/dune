@@ -1,4 +1,4 @@
 (library
  (name os)
  (public_name teagent.os)
- (libraries api dartea.data device handler interp kernel lang tools value yojson))
+ (libraries api dartea.data device handler interp kernel lang manual tools value yojson))

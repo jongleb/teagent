@@ -60,12 +60,6 @@
   (`Hidden`, `Readonly`, `Scratch` path), with changes of its own. `merge child` takes them,
   or fails with the clashes if a file moved meanwhile; an unmerged child leaves nothing.
 - Rewriting a file with the same text is no change.
-- Handles, when `Agent` lists some (such as `layer : Handle Fs { read : Read, write : Write }`):
-  the run may act only through them. `readIn`, `writeIn`, `editIn` and `grepIn` work like
-  `read`, `write`, `edit` and `grep` on the handle's directory, with paths relative to it;
-  `shellIn` runs a command. A call needs the right in the handle's type, or it does not compile.
-  `duplicate (\r -> { read = r.read }) layer` is a copy with fewer rights, for code that should
-  not write.
 
 ## Errors
 

@@ -44,6 +44,7 @@ type view = {
 val view : t -> view
 val workspace : t -> Tools.t
 val table : t -> Lang.Calls.t
+val manual : t -> string
 
 (** The three legs of a leak in one program, each with the calls that give it. *)
 type exposure = {

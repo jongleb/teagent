@@ -116,7 +116,7 @@ let solve ?(fuel = Run.unmetered) world ~on task =
           - To keep a module that worked for later tasks, reply with one ```elm block holding \
           that module, `module Name exposing (...)` with its imports; teagent typechecks it, \
           saves it, and later programs import it by name.";
-         Manual.text;
+         Os.manual world.os;
          "## The modules\n\nAgent, and drivers such as Fetch, which a program imports by name \
           (`import Fetch`):\n\n```elm\n"
          ^ Lang.Calls.source (Os.table world.os) ^ "```";

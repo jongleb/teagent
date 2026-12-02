@@ -129,8 +129,9 @@ let () =
                Lwt_main.run
                  (Handler.interpret Kernel.Table.empty
                     (Handler.judging
-                       (Llm.Openai_compatible
-                          { url = Printf.sprintf "http://127.0.0.1:%d/v1" judging_port; key = None; model = "stub" })
+                       (Llm.answered ~limit:Llm.longest
+                          (Llm.Openai_compatible
+                             { url = Printf.sprintf "http://127.0.0.1:%d/v1" judging_port; key = None; model = "stub" }))
                        (Handler.run (Tools.at workspace)))
                     program () task)
              in

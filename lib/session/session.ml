@@ -143,7 +143,6 @@ let driven job (world : Driver.world) ~on ~cancelled task =
           Lwt.map
             (Result.map (fun (reply : Llm.reply) ->
                  spent := Llm.added !spent reply.usage;
-                 Job.charge job Tokens (reply.usage.input + reply.usage.output);
                  reply))
             (stopping (fun () -> world.ask ~system history)));
       approve =

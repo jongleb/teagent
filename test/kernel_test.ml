@@ -257,11 +257,19 @@ let () =
          | 100, 40, (Return (Spent Steps), Return (Spent Steps)), Error _, Return Overtime, Error _ -> None
          | _ -> Some "jobs: quotas did not narrow, did not add up the tree, or did not end the subtree");
         (let os = Result.get_ok (handed (fresh ())) in
-         let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) os (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:15 ~seconds:60 ~shells:5)) in
-         let report, events = within job (world os) in
-         match (report.ending, List.rev (logged events)) with
-         | Error (Killed "the job used up its tokens"), Killed _ :: Ran _ :: _ when settled report events -> None
-         | _ -> Some "jobs: a session past its tokens was not killed after its second reply");
+         let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) os (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:1_000_000 ~seconds:60 ~shells:5)) in
+         let scripted = world os in
+         let model =
+           Server.Model.served ~longest:max_int (fun ~system ~limit messages ->
+               Lwt.map
+                 (Result.map (fun (reply : Llm.reply) -> { reply with usage = { reply.usage with output = limit } }))
+                 (scripted.ask ~system messages
+                 |> Lwt.map (Result.map_error (function `Llm problem -> `Llm problem | `Silent -> `Llm (Llm.Transport "silent")))))
+         in
+         let report, events = within job { scripted with ask = Server.Model.asking model job } in
+         match (report.ending, List.rev (logged events), Job.left job Tokens) with
+         | Error (Killed "the job used up its tokens"), Killed _ :: Ran _ :: _, _ when settled report events -> None
+         | _ -> Some "jobs: a session whose next turn no longer fits its tokens was not killed before the turn");
         (let os = Result.get_ok (handed (fresh ())) in
          let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) os (Result.get_ok (Job.Quota.of_limits ~steps:50 ~tokens:max_int ~seconds:60 ~shells:5)) in
          match within job (world os) with
@@ -356,7 +364,7 @@ let () =
              Os.within ~parent:plain (Os.keeping [] os),
              Os.within ~parent:os skilled,
              Os.replays ~abi:3 ~image:(Os.image os) os,
-             Os.replays ~abi:4 ~image:(Os.image os) os )
+             Os.replays ~abi:Os.abi ~image:(Os.image os) os )
          with
          | Ok _, Error rooted, Error taught, Error _, Ok _
            when holds "roots" rooted && holds "skills" taught ->
@@ -396,6 +404,77 @@ let () =
          with
          | Ok _, Finished result when denied result && !effects = [] -> None
          | _ -> Some "known issue: the forged project handle no longer compiles, or its write is not refused at run time");
+        (let tokens amount = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:amount ~seconds:60 ~shells:5) in
+         let fresh_job amount = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) (Os.granted "/w" ~net:[]) (tokens amount) in
+         let limits = ref [] in
+         let model =
+           Server.Model.served ~longest:300 (fun ~system:_ ~limit _ ->
+               limits := limit :: !limits;
+               Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 5; output = 20 } }))
+         in
+         let asked = [ { Llm.role = User; text = "abcdefgh" } ] in
+         let turned job = Lwt_main.run (Server.Model.turn model job ~system:"" asked) in
+         let roomy = fresh_job 1000 and narrow = fresh_job 100 and spent = fresh_job 5 and stopped = fresh_job 1000 in
+         let first = turned roomy in
+         let roomy_limit = !limits in
+         let _ = turned narrow in
+         let narrow_limit = !limits in
+         let refused = turned spent in
+         let silent = Server.Model.served ~longest:300 (fun ~system:_ ~limit:_ _ -> fst (Lwt.wait ())) in
+         let started = Unix.gettimeofday () in
+         let interrupted =
+           Lwt_main.run
+             (Lwt.both
+                (Server.Model.turn silent stopped ~system:"" asked)
+                (let+ () = Lwt_unix.sleep 0.05 in
+                 Job.kill stopped "Stop"))
+         in
+         match (first, roomy_limit, Job.left roomy Tokens, narrow_limit, refused, Lwt.state (Job.ended spent), interrupted) with
+         | ( Ok { text = "a"; _ },
+             300 :: _,
+             975,
+             95 :: _,
+             Error (`Killed "the job used up its tokens"),
+             Return (Spent Tokens),
+             (Error (`Killed "Stop"), ()) )
+           when Unix.gettimeofday () -. started < 2. ->
+             None
+         | _ -> Some "model: a turn did not hold, shrink, charge, refuse or stop as its job says");
+        (let root = fresh () in
+         let sealed =
+           Result.get_ok
+             (Result.map (Os.only [ Os.Run ])
+                (Os.granting [ ("model", handle (Server "model") [ Call ]); ("project", handle Project [ Read ]) ]
+                   (Os.granted root ~net:[])))
+         in
+         let judging body =
+           "module Main exposing (main)\n\nimport Agent exposing (..)\nimport Model\n\n\nmain : Task Model.ModelErr String\nmain =\n    "
+           ^ body ^ "\n"
+         in
+         let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) sealed (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:100_000 ~seconds:60 ~shells:5)) in
+         let model =
+           Server.Model.served ~longest:1000 (fun ~system:_ ~limit:_ _ ->
+               Lwt.return (Ok { Llm.text = "right"; usage = { Llm.unused with input = 40; output = 2 } }))
+         in
+         let judged source =
+           Result.map
+             (fun run ->
+               Lwt_main.run
+                 (Run.run run ~fuel:Run.unmetered ~seen:[]
+                    (Handler.judging (Server.Model.asking model job) (Handler.staged (Os.workspace sealed) Handler.Open))
+                    ~settle:(fun _ -> Lwt.return (Ok ()))))
+             (Run.compiled (Os.table sealed) source)
+         in
+         match
+           ( judged (judging "Model.judge model \"Which?\" [ \"left\", \"right\" ]"),
+             Run.compiled (Os.table sealed) (judging "Model.judge \"Which?\" [ \"left\" ]"),
+             Run.compiled (Os.table sealed) (judging "Model.judge (duplicate (\\_ -> {}) model) \"Which?\" [ \"left\" ]"),
+             Run.compiled (Os.table (Os.granted root ~net:[])) (judging "Model.judge \"Which?\" [ \"left\" ]") )
+         with
+         | Ok (Ok (Finished (Ok (V_string "right")), _)), Error _, Error dropped, Ok _
+           when holds "call" dropped && Job.left job Tokens = 100_000 - 42 ->
+             None
+         | _ -> Some "model: Model.judge through a handle did not run, charge its job, or need its right");
         (match In_channel.with_open_text "sessions/abi3.jsonl" In_channel.input_lines with
         | header :: lines -> (
             let os =
@@ -443,6 +522,28 @@ let () =
                 | _ -> Some "abi: the session logged under ABI 4 no longer replays exactly")
             | _ -> Some "abi: the session logged under ABI 4 names another ABI or image; bump Os.abi or log it again")
         | [] -> Some "abi: the ABI 4 session is empty");
+        (match In_channel.with_open_text "sessions/abi5.jsonl" In_channel.input_lines with
+        | header :: lines -> (
+            let os =
+              Result.get_ok
+                (Result.map (Os.only [ Os.Run ])
+                   (Os.granting [ ("project", handle Project [ Read ]); ("model", handle (Server "model") [ Call ]) ]
+                      (Os.granted (fresh ()) ~net:[])))
+            in
+            match
+              ( Yojson.Safe.from_string header,
+                List.map (fun line -> Driver.event_of_json (Yojson.Safe.from_string line)) lines )
+            with
+            | `Assoc [ ("task", `String _); ("directory", _); ("abi", `Int abi); ("image", `String image) ], decoded
+              when Result.is_ok (Os.replays ~abi ~image os) -> (
+                let recorded = List.filter_map Result.to_option decoded in
+                match within (unlimited os) (Driver.replayed os recorded) with
+                | { ending = Ok "Done: yes."; _ }, events
+                  when List.length recorded = List.length decoded && logged events = recorded ->
+                    None
+                | _ -> Some "abi: the session logged under ABI 5 no longer replays exactly")
+            | _ -> Some "abi: the session logged under ABI 5 names another ABI or image; bump Os.abi or log it again")
+        | [] -> Some "abi: the ABI 5 session is empty");
       ]
   in
   let checks =
@@ -680,6 +781,42 @@ let () =
               | true, Finished (Ok _), [ _ ] -> true
               | false, Finished result, [] -> denied result
               | _, _, _ -> false) );
+      ( "a model turn never takes a job past its tokens",
+        fun () ->
+          property "a model turn never takes a job past its tokens"
+            QCheck2.Gen.(
+              triple (int_bound 5000) (int_range 1 2000)
+                (list_size (int_range 1 8) (pair (int_bound 3000) (float_bound_inclusive 1.))))
+            (fun (quota, longest, turns) ->
+              let job =
+                Job.root ~clock:(fun _ -> fst (Lwt.wait ())) (Os.granted "/w" ~net:[])
+                  (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:quota ~seconds:60 ~shells:5))
+              in
+              let charged = ref 0 in
+              let outcomes =
+                List.map
+                  (fun (length, share) ->
+                    let text = String.make length 'x' in
+                    let model =
+                      Server.Model.served ~longest (fun ~system:_ ~limit _ ->
+                          let usage =
+                            { Llm.unused with input = length / 4; output = Float.to_int (share *. Float.of_int limit) }
+                          in
+                          Lwt.return (Ok { Llm.text = "a"; usage }))
+                    in
+                    let turned = Lwt_main.run (Server.Model.turn model job ~system:"" [ { Llm.role = User; text } ]) in
+                    Result.iter (fun (reply : Llm.reply) -> charged := !charged + reply.usage.input + reply.usage.output) turned;
+                    turned)
+                  turns
+              in
+              let rec after_refusal = function
+                | Error (`Killed _) :: rest -> List.for_all Result.is_error rest
+                | _ :: rest -> after_refusal rest
+                | [] -> true
+              in
+              !charged <= quota
+              && after_refusal outcomes
+              && (List.exists Result.is_error outcomes = not (Lwt.is_sleeping (Job.ended job)))) );
       ( "a child job's OS is never wider than its parent's",
         fun () ->
           let base = Result.get_ok (handed "/w") in

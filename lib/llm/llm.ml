@@ -87,7 +87,9 @@ let added one other =
     written = one.written + other.written;
   }
 
-let answered provider ~system messages =
+let longest = 16000
+
+let answered provider ~limit ~system messages =
   let counted json key =
     match json with
     | `Assoc fields -> (
@@ -124,7 +126,7 @@ let answered provider ~system messages =
           `Assoc
             [
               ("model", `String model);
-              ("max_tokens", `Int 16000);
+              ("max_tokens", `Int limit);
               ("system", `String system);
               ("messages", `List turns);
               ( "output_config",
@@ -179,13 +181,14 @@ let answered provider ~system messages =
           "content-type: application/json"
           :: Option.fold ~none:[] ~some:(fun key -> [ "Authorization: Bearer " ^ key ]) key,
           `Assoc
-            [
-              ("model", `String model);
-              ( "messages",
-                `List
-                  (`Assoc [ ("role", `String "system"); ("content", `String system) ]
-                  :: turns) );
-            ],
+            ([
+               ("model", `String model);
+               ( "messages",
+                 `List
+                   (`Assoc [ ("role", `String "system"); ("content", `String system) ]
+                   :: turns) );
+             ]
+            @ match limit < longest with true -> [ ("max_tokens", `Int limit) ] | false -> []),
           fun (json : Yojson.Safe.t) ->
             match Yojson.Safe.Util.member "choices" json with
             | `List (choice :: _) -> (
@@ -253,9 +256,6 @@ let answered provider ~system messages =
               ]);
       Result.map_error (fun failure -> `Llm failure) answer)
     (fun () -> Lwt.return (Trace_core.exit_span span))
-
-let complete provider ~system messages =
-  Lwt.map (Result.map (fun reply -> reply.text)) (answered provider ~system messages)
 
 let efforts =
   [ ("low", Low); ("medium", Medium); ("high", High); ("xhigh", Xhigh); ("max", Max) ]

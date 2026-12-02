@@ -1,4 +1,4 @@
-type t = Fetch | Model | Person | Catalog | Api of Api.t | Hosted of hosted
+type t = Fetch | Model | Held_model | Person | Catalog | Api of Api.t | Hosted of hosted
 and hosted = { name : string; source : string; calls : (string * Value.class_) list }
 type consent = Agrees | Declines
 
@@ -6,6 +6,7 @@ let all = [ Fetch; Model; Person ]
 let source = function
   | Fetch -> Fetch_elm.source
   | Model -> Model_elm.source
+  | Held_model -> Held_model_elm.source
   | Person -> Person_elm.source
   | Catalog -> Catalog_elm.source
   | Api api -> Api.source api
@@ -16,7 +17,9 @@ let failed module_name constructor detail =
 
 let declared devices name =
   List.find_map
-    (function Hosted hosted -> List.assoc_opt name hosted.calls | Fetch | Model | Person | Catalog | Api _ -> None)
+    (function
+      | Hosted hosted -> List.assoc_opt name hosted.calls
+      | Fetch | Model | Held_model | Person | Catalog | Api _ -> None)
     devices
 
 let class_of devices ~name argument =
@@ -370,7 +373,7 @@ let perform workspace ~name argument =
                  (Option.bind operation.body (fun field ->
                       Option.map (fun value -> Yojson.Safe.to_string (encoded field.shape value)) (given field)))))
 
-let judged model argument =
+let judged turn argument =
   match argument with
   | Value.V_record [ ("answers", V_list answers); ("question", V_string question) ] -> (
       let answers = List.filter_map (function Value.V_string answer -> Some answer | _ -> None) answers in
@@ -381,18 +384,18 @@ let judged model argument =
           Lwt.map
             (function
               | Error (`Llm problem) -> Error (failed "Model" "Unreachable" (Llm.explained problem))
-              | Ok reply ->
+              | Ok (reply : Llm.reply) ->
                   Option.fold
-                    ~none:(Error (failed "Model" "Unclear" reply))
+                    ~none:(Error (failed "Model" "Unclear" reply.text))
                     ~some:(fun answer -> Ok (Value.V_string answer))
-                    (List.find_opt (fun answer -> String.equal (normal answer) (normal reply)) answers))
-            (Llm.complete model
+                    (List.find_opt (fun answer -> String.equal (normal answer) (normal reply.text)) answers))
+            (turn
                ~system:
                  "You judge one question inside a program. Reply with exactly one of the answers \
                   you are given, copied as written, and nothing else."
                [
                  {
-                   role = User;
+                   Llm.role = User;
                    text =
                      question ^ "\n\nAnswers:\n"
                      ^ String.concat "\n" (List.map (fun answer -> "- " ^ answer) answers);

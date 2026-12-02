@@ -259,7 +259,7 @@ module Calls = struct
           in
           ( name,
             Printf.sprintf "%s : Handle %s %s\n%s =\n    Handle %d %s\n" name
-              (match handle.reaches with Project | Under _ -> "Fs" | Shell -> "Shell")
+              (match handle.reaches with Project | Under _ -> "Fs" | Shell -> "Shell" | Server _ -> "Server")
               (rights " : ") name
               (index + 1)
               (rights " = ") ))
@@ -278,7 +278,7 @@ module Calls = struct
           String.concat ""
             [
               header;
-              "\n    , Handle, Fs, Shell, Read, Write, Exec\n    , readIn\n    , writeIn\n    , editIn\n    , grepIn\n    , shellIn\n    , duplicate";
+              "\n    , Handle, Fs, Shell, Server, Read, Write, Exec, Call\n    , readIn\n    , writeIn\n    , editIn\n    , grepIn\n    , shellIn\n    , duplicate";
               String.concat "" (List.map (fun (name, _) -> "\n    , " ^ name) granted);
               body;
               "\n\n";

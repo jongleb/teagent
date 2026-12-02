@@ -1,12 +1,12 @@
 module Right = struct
-  type t = Read | Write | Exec
+  type t = Read | Write | Exec | Call
 
-  let name = function Read -> "read" | Write -> "write" | Exec -> "exec"
-  let of_name text = List.find_opt (fun right -> String.equal (name right) text) [ Read; Write; Exec ]
+  let name = function Read -> "read" | Write -> "write" | Exec -> "exec" | Call -> "call"
+  let of_name text = List.find_opt (fun right -> String.equal (name right) text) [ Read; Write; Exec; Call ]
 end
 
 module Object = struct
-  type t = Project | Under of Tools.Path.t | Shell
+  type t = Project | Under of Tools.Path.t | Shell | Server of string
 
   let holds (directory : Tools.Path.t) path =
     String.equal (directory :> string) path || String.starts_with ~prefix:((directory :> string) ^ "/") path
@@ -23,8 +23,9 @@ module Handle = struct
           (List.filter
              (fun (right : Right.t) ->
                match (reaches, right) with
-               | (Project | Under _), (Read | Write) | Shell, Exec -> true
-               | (Project | Under _), Exec | Shell, (Read | Write) -> false)
+               | (Project | Under _), (Read | Write) | Shell, Exec | Server _, Call -> true
+               | (Project | Under _), (Exec | Call) | Shell, (Read | Write | Call) | Server _, (Read | Write | Exec) ->
+                   false)
              rights);
     }
 
@@ -37,9 +38,14 @@ module Handle = struct
       | Project, Project | Shell, Shell -> `Inside
       | Project, Under inner -> (
           match Tools.place (inner :> string) with `Project -> `Inside | `Root _ -> `Outside)
-      | Under outer, Under inner when Object.holds outer (inner :> string) ->
-          `Inside
-      | Under _, (Project | Under _) | (Project | Under _), Shell | Shell, (Project | Under _) -> `Outside
+      | Under outer, Under inner when Object.holds outer (inner :> string) -> `Inside
+      | Server outer, Server inner when String.equal outer inner -> `Inside
+      | Under _, (Project | Under _)
+      | Server _, Server _
+      | (Project | Under _ | Server _), Shell
+      | (Shell | Server _), (Project | Under _)
+      | (Project | Under _ | Shell), Server _ ->
+          `Outside
     in
     match (reach, List.filter (fun right -> not (List.mem right from.rights)) handle.rights) with
     | `Inside, [] -> Ok handle
@@ -71,7 +77,7 @@ module Table = struct
              (fun (_, (handle : Handle.t)) ->
                match handle.reaches with
                | Under directory -> List.mem Right.Write handle.rights && Object.holds directory path
-               | Project | Shell -> false)
+               | Project | Shell | Server _ -> false)
              table.handles))
       (ambient table path)
 

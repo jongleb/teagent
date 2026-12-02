@@ -4,6 +4,7 @@ module Right : sig
     | Read  (** Read files and search them. *)
     | Write  (** Write and edit files. *)
     | Exec  (** Run commands. *)
+    | Call  (** Make the calls of a server. *)
 
   val name : t -> string
   val of_name : string -> t option
@@ -15,6 +16,7 @@ module Object : sig
     | Project  (** Every file of the project. *)
     | Under of Tools.Path.t  (** The files under one directory of the project or of a bound root. *)
     | Shell  (** The session's shell. *)
+    | Server of string  (** A server the host implements, such as [model]; its calls are [name.*]. *)
 end
 
 (** An object with the rights to it. Holding one is the only way to act on it. *)

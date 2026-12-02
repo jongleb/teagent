@@ -42,6 +42,17 @@
     (cat Catalog.elm)
     (echo "|elm}\n")))))
 
+(rule
+ (target held_model_elm.ml)
+ (deps HeldModel.elm)
+ (action
+  (with-stdout-to
+   held_model_elm.ml
+   (progn
+    (echo "let source = {elm|")
+    (cat HeldModel.elm)
+    (echo "|elm}\n")))))
+
 (library
  (name device)
  (public_name teagent.device)

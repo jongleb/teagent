@@ -364,6 +364,11 @@ let table os =
             | Run | Fetch | Model | Person -> None)
           missing)
   |> Lang.Calls.unplugged (List.filter_map device missing)
+  |> Option.fold ~none:Fun.id
+       ~some:(fun _ calls -> Lang.Calls.plugging [ Device.Held_model ] (Lang.Calls.unplugged [ Device.Model ] calls))
+       (List.find_opt
+          (fun (_, (handle : Kernel.Handle.t)) -> handle.reaches = Server "model")
+          os.allows.handles)
   |> Lang.Calls.plugging
        (match os.allows.apis with
        | [] -> []
@@ -382,10 +387,15 @@ let ambient os =
         | Read | Grep -> [ Kernel.Right.Read ]
         | Write | Edit -> [ Write ]
         | Bash -> [ Exec ]
-        | Run | Fetch | Model | Person -> [])
+        | Model -> [ Call ]
+        | Run | Fetch | Person -> [])
       os.allows.offers
   in
-  [ Kernel.Handle.granted Project rights; Kernel.Handle.granted Shell rights ]
+  [
+    Kernel.Handle.granted Project rights;
+    Kernel.Handle.granted Shell rights;
+    Kernel.Handle.granted (Server "model") rights;
+  ]
   @ List.map (fun root -> Kernel.Handle.granted (Under (Tools.Root.path root)) [ Read; Write ]) os.roots
 
 let granting handles os =
@@ -606,7 +616,7 @@ let exposure os calls =
   | (_ :: _ as reads), (_ :: _ as inward), (_ :: _ as outward) -> Some { reads; inward; outward }
   | _ -> None
 
-let abi = 4
+let abi = 5
 
 let imaged version os =
   let texts strings = `List (List.map (fun text -> `String text) strings) in
@@ -652,7 +662,14 @@ let imaged version os =
                  texts
                    (List.map Device.source
                       (List.filter_map device os.allows.offers
-                      @ List.map (fun api -> Device.Api api) os.allows.apis)) );
+                      @ List.map (fun api -> Device.Api api) os.allows.apis
+                      @ List.sort_uniq compare
+                          (List.filter_map
+                             (fun (_, (handle : Kernel.Handle.t)) ->
+                               match handle.reaches with
+                               | Server "model" -> Some Device.Held_model
+                               | Project | Under _ | Shell | Server _ -> None)
+                             os.allows.handles))) );
                ("skills", texts (List.sort String.compare (List.map Lang.Skill.source (os.skills @ os.saved))));
                ("seconds", `Int os.allows.seconds);
                ("rules", texts (List.map (fun (rules, _) -> Lang.Skill.source rules) os.rules));
@@ -669,7 +686,8 @@ let imaged version os =
                             (match handle.reaches with
                             | Project -> ("fs", `String ".")
                             | Under directory -> ("fs", `String (directory :> string))
-                            | Shell -> ("shell", `Null));
+                            | Shell -> ("shell", `Null)
+                            | Server server -> ("server", `String server));
                             ("rights", texts (List.map Kernel.Right.name handle.rights));
                           ])
                       os.allows.handles) )
@@ -685,11 +703,17 @@ let replays ~abi:logged ~image:recorded os =
   match (logged, os.allows.handles, os.roots) with
   | 2, _ :: _, _ -> Error "the log speaks ABI 2, which has no handles, and this OS grants handles"
   | 3, _, _ :: _ -> Error "the log speaks ABI 3, which has no roots, and this OS binds roots"
-  | (2 | 3 | 4), _, _ -> (
+  | 4, handles, _
+    when List.exists
+           (fun (_, (handle : Kernel.Handle.t)) ->
+             match handle.reaches with Server _ -> true | Project | Under _ | Shell -> false)
+           handles ->
+      Error "the log speaks ABI 4, which has no server handles, and this OS grants one"
+  | (2 | 3 | 4 | 5), _, _ -> (
       match String.equal (imaged logged os) recorded with
       | true -> Ok os
       | false ->
           Error
             ("the log was made on image " ^ recorded ^ ", and this OS is image " ^ imaged logged os
            ^ " under ABI " ^ string_of_int logged))
-  | _, _, _ -> Error (Printf.sprintf "the log speaks ABI %d, and this teagent replays ABI 2 to 4" logged)
+  | _, _, _ -> Error (Printf.sprintf "the log speaks ABI %d, and this teagent replays ABI 2 to 5" logged)

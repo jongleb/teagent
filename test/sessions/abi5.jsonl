@@ -1,0 +1,6 @@
+{"task":"Ask the model whether a.txt is a greeting.","directory":"/project","abi":5,"image":"80b6e2b402e0b34aa8c364c5e59146e9924f31f65fc39be9046d2eed94f07a36"}
+{"wrote":"Asking the model.\n\n```elm\nmodule Main exposing (main)\n\nimport Agent exposing (..)\nimport Model\n\n\nmain : Task String String\nmain =\n    readIn project \"a.txt\"\n        |> mapErr (\\_ -> \"unreadable\")\n        |> andThen (\\text -> Model.judge model (\"Is this a greeting? \" ++ text) [ \"yes\", \"no\" ] |> mapErr (\\_ -> \"unjudged\"))\n```\n"}
+{"performed":{"tool":{"read":"a.txt"},"result":{"ok":{"string":"hello\n"}},"staged":[]}}
+{"performed":{"tool":{"call":{"name":"model.judge","argument":{"record":{"answers":{"list":[{"string":"yes"},{"string":"no"}]},"question":{"string":"Is this a greeting? hello\n"}}}}},"result":{"ok":{"string":"yes"}},"staged":[]}}
+{"ran":"main finished with:\n\"yes\""}
+{"answered":"Done: yes."}

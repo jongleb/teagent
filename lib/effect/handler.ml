@@ -241,13 +241,15 @@ let run workspace =
   in
   { perform }
 
-let judging model inner =
+let judging turn inner =
   {
     perform =
       (fun (tool : Value.tool) sources state ->
         match tool with
         | Call { name = "model.judge"; argument } ->
-            Lwt.map (fun result -> Performed (result, state)) (Device.judged model argument)
+            Lwt.map
+              (fun result -> Performed (result, state))
+              (Device.judged turn argument)
         | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Call _ ->
             inner.perform tool sources state);
   }
@@ -718,6 +720,7 @@ let interpret table handler program state (task : Value.task) =
         let placed (reached : Kernel.Object.t) (tool : Value.tool) =
           match (reached, tool) with
           | Project, (Read _ | Write _ | Edit _ | Grep _) | Shell, Shell _ -> Ok (tool, Fun.id)
+          | Server server, Call { name; _ } when String.starts_with ~prefix:(server ^ ".") name -> Ok (tool, Fun.id)
           | Under directory, Read path -> Ok (Value.Read (inside directory path), Fun.id)
           | Under directory, Write { path; content } ->
               Ok (Value.Write { path = inside directory path; content }, Fun.id)
@@ -747,14 +750,18 @@ let interpret table handler program state (task : Value.task) =
                   | other -> other )
           | (Project | Under _), Shell _ -> Error "this handle reaches files, not commands"
           | Shell, (Read _ | Write _ | Edit _ | Grep _) -> Error "this handle runs commands, not files"
-          | _, (Call _ | Enter _ | Leave | Merge _) -> Error "this call does not go through a handle"
+          | Server server, (Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _) ->
+              Error ("this handle makes only the calls of the " ^ server ^ " server")
+          | (Project | Under _ | Shell), Call _ -> Error "this handle reaches no server"
+          | _, (Enter _ | Leave | Merge _) -> Error "this call does not go through a handle"
         in
         let needed : (Kernel.Right.t, string) result =
           match tool with
           | Read _ | Grep _ -> Ok Read
           | Write _ | Edit _ -> Ok Write
           | Shell _ -> Ok Exec
-          | Call _ | Enter _ | Leave | Merge _ -> Error "this call does not go through a handle"
+          | Call _ -> Ok Call
+          | Enter _ | Leave | Merge _ -> Error "this call does not go through a handle"
         in
         match
           Result.bind needed (fun right ->

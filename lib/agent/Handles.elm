@@ -10,6 +10,10 @@ type Shell
     = Shell
 
 
+type Server
+    = Server
+
+
 type Read
     = Read
 
@@ -20,6 +24,10 @@ type Write
 
 type Exec
     = Exec
+
+
+type Call
+    = Call
 
 
 readIn : Handle Fs { r | read : Read } -> String -> Task IoErr String

@@ -79,7 +79,7 @@ let () =
                         incr calls;
                         spent := Llm.added !spent reply.usage;
                         reply))
-                   (Llm.answered provider ~system history));
+                   (Llm.answered provider ~limit:Llm.longest ~system history));
              approve = (fun _ -> Lwt.return Driver.Apply);
              person = (fun _ -> Lwt.return Device.Declines);
              handler = Handler.staged tools Handler.Contained;

@@ -48,7 +48,8 @@ val class_of : Device.t list -> Value.tool -> Value.class_
 val answering : (name:string -> Value.t -> (Value.t, Value.t) result Lwt.t) -> unit t
 val run : Tools.t -> unit t
 val staged : Tools.t -> shell -> Overlay.t t
-val judging : Llm.t -> 'state t -> 'state t
+val judging :
+  (system:string -> Llm.message list -> (Llm.reply, [ `Llm of Llm.error ]) result Lwt.t) -> 'state t -> 'state t
 
 val asking : (question:string -> string list -> string option Lwt.t) -> 'state t -> 'state t
 

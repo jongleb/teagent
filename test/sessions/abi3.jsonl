@@ -1,0 +1,7 @@
+{"task":"Copy a.txt into the layer and read it back.","directory":"/project","abi":3,"image":"e4105cca0728f1949de63b1ebabf73b8be1691e60642fcbb783e828909106d0c"}
+{"wrote":"Copying into the layer.\n\n```elm\nmodule Main exposing (main)\n\nimport Agent exposing (..)\n\n\nmain : Task IoErr (List String)\nmain =\n    readIn project \"a.txt\"\n        |> andThen (\\text -> spawn [] (writeIn layer \"w.elm\" text |> andThen (\\_ -> readIn layer \"w.elm\")))\n        |> andThen (\\child -> merge child |> mapErr (\\_ -> Conflict \"w.elm\"))\n        |> andThen (\\_ -> grepIn layer { pattern = \"hello\", glob = \"*.elm\" })\n        |> map (List.map .path)\n```\n"}
+{"performed":{"tool":{"read":"a.txt"},"result":{"ok":{"string":"hello\n"}},"staged":[]}}
+{"performed":{"tool":{"enter":[]},"result":{"ok":{"unit":null}},"staged":[]}}
+{"performed":{"tool":{"write":{"path":"layers/x/w.elm","content":"hello\n"}},"result":{"ok":{"unit":null}},"staged":[{"path":"layers/x/w.elm","before":"old\n","after":"hello\n"}]}}
+{"killed":"Stop pressed"}
+{"killed":"Stop pressed"}

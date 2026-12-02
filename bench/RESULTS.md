@@ -242,3 +242,21 @@ What it says:
 
 Next: the limit of 8 decides whether one hole per item is a pattern an agent can use; that is
 the person's decision.
+
+## What a call through a handle costs (2026-12-02)
+
+`bench/kernel_bench.exe`: 200 samples of 1,000 calls each, on an Apple M5.
+"Dispatch" runs `Handler.interpret` against a handler that answers at once, so it measures the
+kernel's own work; "staged read" reads a file through `Handler.staged`.
+
+| Call | Median | p99 |
+| --- | --- | --- |
+| dispatch, ambient `read` | 0.067 µs | 0.087 µs |
+| dispatch, through a project handle | 0.079 µs | 0.102 µs |
+| dispatch, through a directory handle | 0.097 µs | 0.116 µs |
+| dispatch, refused for a missing right | 0.128 µs | 0.158 µs |
+| staged read, ambient | 58.3 µs | 71.8 µs |
+| staged read, through a directory handle | 58.1 µs | 60.6 µs |
+
+A call through a handle adds 0.03 µs at the median, against a target of 50 µs; the cost of a real
+call is the file system, and the two staged reads do not differ beyond noise.

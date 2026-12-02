@@ -21,8 +21,14 @@ type outcome =
 val compiled : Lang.Calls.t -> string -> (t, string) result
 val calls : t -> Lang.call list
 
+(** How many interpreter steps a run may take, and where the steps it took are charged. *)
+type fuel = { left : unit -> int; burnt : int -> unit }
+
+val unmetered : fuel
+
 val run :
   t ->
+  fuel:fuel ->
   seen:Value.source list ->
   Handler.Overlay.t Handler.t ->
   settle:(Handler.Overlay.t -> (unit, 'e) result Lwt.t) ->

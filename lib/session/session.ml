@@ -18,10 +18,26 @@ type event = {
   happened : happened;
 }
 
-let solve (world : Driver.world) ~on ~cancelled task =
+let driven job (world : Driver.world) ~on ~cancelled task =
   let current = ref Main and count = ref 0 and step = ref None and spent = ref Llm.unused in
-  let left = ref [] in
+  let left = ref [] and logged = ref 0 in
   let nothing = { read = []; changed = [] } in
+  let until = Lwt.choose [ Lwt.no_cancel cancelled; Lwt.map ignore (Lwt.no_cancel (Job.ended job)) ] in
+  let stopped () =
+    match (Lwt.state (Job.ended job), Lwt.state cancelled) with
+    | Return ending, _ -> `Killed (Job.explained ending)
+    | (Sleep | Fail _), Return () -> `Cancelled
+    | (Sleep | Fail _), (Sleep | Fail _) -> `Going
+  in
+  let going () =
+    (match List.nth_opt world.recorded !logged with
+    | Some (Killed reason) -> Job.kill job reason
+    | Some _ | None -> ());
+    match stopped () with `Going -> `Going | `Killed _ | `Cancelled -> `Stopped
+  in
+  let delivered happened =
+    on { agent = !current; step = !step; spent = !spent; touched = nothing; happened }
+  in
   let emitted touched happened =
     if Trace_core.enabled () then
       Trace_core.message "session.event" ~data:(fun () ->
@@ -41,7 +57,13 @@ let solve (world : Driver.world) ~on ~cancelled task =
             ("tokens_in", `Int !spent.input);
             ("tokens_out", `Int !spent.output);
           ]);
-    on { agent = !current; step = !step; spent = !spent; touched; happened }
+    match (happened, going ()) with
+    | (Logged _ | Proposed _ | Asking _), `Stopped -> Lwt.fail Lwt.Canceled
+    | Logged _, `Going ->
+        let+ () = on { agent = !current; step = !step; spent = !spent; touched; happened } in
+        incr logged
+    | (Proposed _ | Asking _), `Going | (Began _ | Merged _), _ ->
+        on { agent = !current; step = !step; spent = !spent; touched; happened }
   in
   let listed (value : Value.t) =
     match value with
@@ -56,9 +78,9 @@ let solve (world : Driver.world) ~on ~cancelled task =
     | _ -> []
   in
   let stopping call =
-    match Lwt.is_sleeping cancelled with
-    | false -> Lwt.fail Lwt.Canceled
-    | true -> Lwt.pick [ call (); Lwt.bind (Lwt.no_cancel cancelled) (fun () -> Lwt.fail Lwt.Canceled) ]
+    match going () with
+    | `Stopped -> Lwt.fail Lwt.Canceled
+    | `Going -> Lwt.pick [ call (); Lwt.bind (Lwt.no_cancel until) (fun _ -> Lwt.fail Lwt.Canceled) ]
   in
   let observed (event : Driver.event) =
     match event with
@@ -110,7 +132,7 @@ let solve (world : Driver.world) ~on ~cancelled task =
         step := Some goal;
         emitted nothing (Logged event)
     | Refused _ | Deferred _ | Exhausted _ | Staged _ | Decided _ | Held _ | Exposed _ | Committed _
-    | Guessed _ | Answered _ | Saved _ | Ended _ ->
+    | Guessed _ | Answered _ | Saved _ | Ended _ | Killed _ ->
         emitted nothing (Logged event)
   in
   let watched =
@@ -121,6 +143,7 @@ let solve (world : Driver.world) ~on ~cancelled task =
           Lwt.map
             (Result.map (fun (reply : Llm.reply) ->
                  spent := Llm.added !spent reply.usage;
+                 Job.charge job Tokens (reply.usage.input + reply.usage.output);
                  reply))
             (stopping (fun () -> world.ask ~system history)));
       approve =
@@ -151,18 +174,47 @@ let solve (world : Driver.world) ~on ~cancelled task =
                          })
                 | _ -> Lwt.return_unit
               in
+              (match tool with
+              | Shell _ -> Job.charge job Shells 1
+              | Read _ | Write _ | Edit _ | Grep _ | Call _ | Enter _ | Leave | Merge _ -> ());
               stopping (fun () -> world.handler.perform tool sources state));
         };
       keep = (fun ~name source -> stopping (fun () -> world.keep ~name source));
       commit =
         (fun changes ->
-          match Lwt.is_sleeping cancelled with true -> world.commit changes | false -> Lwt.fail Lwt.Canceled);
+          match going () with `Going -> world.commit changes | `Stopped -> Lwt.fail Lwt.Canceled);
     }
   in
   Lwt.catch
-    (fun () -> Driver.solve watched ~on:observed task)
+    (fun () ->
+      Driver.solve
+        ~fuel:
+          {
+            left =
+              (fun () ->
+                match Job.left job Steps with left when left >= 10_000_000 -> left | left -> left + 1);
+            burnt = Job.charge job Steps;
+          }
+        watched ~on:observed task)
     (function
-      | Lwt.Canceled ->
-          let+ () = emitted nothing (Logged (Ended (Driver.explained Cancelled))) in
-          { Driver.ending = Error Cancelled; rounds = [] }
+      | Lwt.Canceled -> (
+          match stopped () with
+          | `Killed reason ->
+              let rec settled (agent : agent) =
+                let* () = delivered (Logged (Killed reason)) in
+                match agent with
+                | Main -> Lwt.return { Driver.ending = Error (Killed reason); rounds = [] }
+                | Spawned { parent; _ } ->
+                    current := parent;
+                    settled parent
+              in
+              settled !current
+          | `Cancelled | `Going ->
+              let+ () = delivered (Logged (Ended (Driver.explained Cancelled))) in
+              { Driver.ending = Error Cancelled; rounds = [] })
       | other -> Lwt.reraise other)
+
+let solve world ~on ~cancelled task =
+  driven (Job.root ~clock:(fun _ -> fst (Lwt.wait ())) world.Driver.os Job.Quota.unlimited) world ~on ~cancelled task
+
+let within job world ~on task = driven job { world with os = Job.os job } ~on ~cancelled:(fst (Lwt.wait ())) task

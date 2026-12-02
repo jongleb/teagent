@@ -27,6 +27,7 @@ type event =
   | Saved of { name : string; source : string }  (** A module an agent kept for later programs. *)
   | Aimed of string  (** The goal an agent named for the program it sent next. *)
   | Ended of string  (** Why the session ended without an answer. *)
+  | Killed of string  (** The job the session ran in was killed, and why; one per process left open. *)
 
 (** Why a session ended without an answer. *)
 type stop =
@@ -37,6 +38,7 @@ type stop =
   | Unanswered  (** The model had no reply after the last run. *)
   | Open_hole of string  (** The model sent no code for the hole a run stopped at: its question. *)
   | Cancelled  (** Stopped from outside. *)
+  | Killed of string  (** The job the session ran in was killed, and why. *)
 
 (** How a session ended, and how many compile rounds each program took. *)
 type report = { ending : (string, stop) result; rounds : int list }
@@ -55,7 +57,7 @@ type world = {
 }
 
 val explained : stop -> string
-val solve : world -> on:(event -> unit Lwt.t) -> string -> report Lwt.t
+val solve : ?fuel:Run.fuel -> world -> on:(event -> unit Lwt.t) -> string -> report Lwt.t
 val replayed : Os.t -> event list -> world
 val undone : event list -> Tools.change list
 val event_to_json : event -> Yojson.Safe.t

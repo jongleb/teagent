@@ -27,3 +27,5 @@ type event = {
 }
 
 val solve : Driver.world -> on:(event -> unit Lwt.t) -> cancelled:unit Lwt.t -> string -> Driver.report Lwt.t
+
+val within : Job.t -> Driver.world -> on:(event -> unit Lwt.t) -> string -> Driver.report Lwt.t

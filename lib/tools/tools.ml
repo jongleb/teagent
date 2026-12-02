@@ -414,15 +414,19 @@ let ran_in ~cwd ?env program arguments =
     (fun () ->
       Lwt_process.with_process_in ~cwd ?env ~stdin:`Dev_null (program, arguments)
         (fun process ->
-          let* out = Lwt_io.read process#stdout in
-          let+ status = process#close in
-          {
-            out;
-            code =
-              (match status with
-              | WEXITED code -> code
-              | WSIGNALED signal | WSTOPPED signal -> 128 + abs signal);
-          }))
+          let reading =
+            let* out = Lwt_io.read process#stdout in
+            let+ status = process#close in
+            {
+              out;
+              code =
+                (match status with
+                | WEXITED code -> code
+                | WSIGNALED signal | WSTOPPED signal -> 128 + abs signal);
+            }
+          in
+          Lwt.on_cancel reading (fun () -> process#terminate);
+          reading))
     (fun problem -> Lwt.return { out = Printexc.to_string problem; code = 127 })
 
 let guarded workspace command =
@@ -447,6 +451,7 @@ let guarded workspace command =
        exec 2>/dev/null\n\
        ( sleep %d; kill -9 -$job ) >/dev/null 2>&1 &\n\
        watch=$!\n\
+       trap 'kill -9 -$job $watch; exit 143' TERM\n\
        wait $job\n\
        code=$?\n\
        if kill -0 $watch 2>/dev/null; then kill -9 -$watch 2>/dev/null; else echo \"teagent: the \

@@ -183,7 +183,7 @@ let () =
   let printed os (event : Driver.event) =
     match (event, !mode, !trace, !approval) with
     | Staged _, (`Exec _ | `Fill _), `Brief, (`Auto | `Ask)
-    | ( ( Wrote _ | Performed _ | Deferred _ | Decided _ | Guessed _ | Answered _ | Filled _ | Ended _ ),
+    | ( ( Wrote _ | Performed _ | Deferred _ | Decided _ | Guessed _ | Answered _ | Filled _ | Ended _ | Killed _ ),
         (`Exec _ | `Fill _),
         `Brief,
         _ ) ->
@@ -231,7 +231,8 @@ let () =
     | Filled { hole; reply } -> section ("hole " ^ Value.to_elm (V_string hole)) reply
     | Saved { name; source } -> section ("saved " ^ name) source
     | Aimed goal -> section "goal" goal
-    | Ended reason -> section "stopped" reason)
+    | Ended reason -> section "stopped" reason
+    | Killed reason -> section "killed" reason)
   in
   let loaded file =
     match In_channel.with_open_text file In_channel.input_lines with

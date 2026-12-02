@@ -24,6 +24,7 @@ type event =
   | Saved of { name : string; source : string }
   | Aimed of string
   | Ended of string
+  | Killed of string
 
 type stop =
   | Llm_failed of Llm.error
@@ -33,6 +34,8 @@ type stop =
   | Unanswered
   | Open_hole of string
   | Cancelled
+  | Killed of string
+
 type report = { ending : (string, stop) result; rounds : int list }
 
 type world = {
@@ -54,8 +57,9 @@ let explained = function
   | Unanswered -> "Stopped: no reply came after the last run."
   | Open_hole question -> question
   | Cancelled -> "Stopped from outside."
+  | Killed reason -> reason
 
-let solve world ~on task =
+let solve ?(fuel = Run.unmetered) world ~on task =
   let os = ref world.os in
   let queued pick = ref (List.filter_map pick world.recorded) in
   let next queue =
@@ -285,7 +289,7 @@ let solve world ~on task =
     in
     let rec ran history run =
       let* went =
-        Run.run run ~seen:(List.concat_map Value.sources !performed) watched ~settle:(fun overlay -> Lwt.map (Result.map ignore) (settled overlay))
+        Run.run run ~fuel ~seen:(List.concat_map Value.sources !performed) watched ~settle:(fun overlay -> Lwt.map (Result.map ignore) (settled overlay))
       in
       match went with
       | Error problem -> Lwt.return (refused history problem)
@@ -516,7 +520,7 @@ let undone events =
         | Committed (Error _) | Decided Discard -> (committed, Handler.Overlay.empty)
         | Wrote _ | Refused _ | Deferred _ | Exhausted _ | Staged _ | Decided Apply | Held _
         | Exposed _ | Ran _ | Guessed _
-        | Answered _ | Filled _ | Saved _ | Aimed _ | Ended _ ->
+        | Answered _ | Filled _ | Saved _ | Aimed _ | Ended _ | Killed _ ->
             (committed, overlay))
       ([], Handler.Overlay.empty) events
   in
@@ -551,6 +555,7 @@ let event_to_json event : Yojson.Safe.t =
       `Assoc [ ("saved", `Assoc [ ("name", `String name); ("source", `String source) ]) ]
   | Aimed goal -> text "aimed" goal
   | Ended reason -> text "ended" reason
+  | Killed reason -> text "killed" reason
   | Decided Apply -> text "decided" "apply"
   | Decided Discard -> text "decided" "discard"
   | Held { diff; decision } ->
@@ -619,6 +624,7 @@ let event_of_json (json : Yojson.Safe.t) =
       Ok (Saved { name; source })
   | `Assoc [ ("aimed", `String goal) ] -> Ok (Aimed goal)
   | `Assoc [ ("ended", `String reason) ] -> Ok (Ended reason)
+  | `Assoc [ ("killed", `String reason) ] -> Ok (Killed reason)
   | `Assoc [ ("decided", `String "apply") ] -> Ok (Decided Apply)
   | `Assoc [ ("decided", `String "discard") ] -> Ok (Decided Discard)
   | `Assoc [ ("held", `Assoc [ ("diff", `String diff); ("decision", `String "apply") ]) ] ->

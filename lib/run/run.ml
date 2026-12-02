@@ -69,7 +69,11 @@ let compiled calls source =
 
 let calls t = Lang.calls t.modules
 
-let run t ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
+type fuel = { left : unit -> int; burnt : int -> unit }
+
+let unmetered = { left = (fun () -> 10_000_000); burnt = ignore }
+
+let run t ~fuel ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
   let performed = ref [] and pending = ref t.recorded in
   let replaying =
     {
@@ -91,7 +95,7 @@ let run t ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
               Lwt.return outcome);
     }
   in
-  let program = Interp.load ~budget:(Total 10_000_000) t.modules in
+  let program = Interp.load ~budget:(Total (min 10_000_000 (fuel.left ()))) t.modules in
   let rec stepped task =
     let* outcome, overlay = Handler.interpret (Lang.Calls.handles t.calls) replaying program Handler.Overlay.empty task in
     match outcome with
@@ -133,12 +137,16 @@ let run t ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
                      { run = { t with recorded = List.rev !performed }; reached; needle; spots }),
                overlay ))
   in
-  match Interp.main program with
-  | Ok task -> (
-      match seen with
-      | [] -> stepped task
-      | _ :: _ -> stepped (Labelled { sources = List.sort_uniq compare seen; task }))
-  | Error failure -> Lwt.return (Ok (Finished (Error failure), Handler.Overlay.empty))
+  let+ outcome =
+    match Interp.main program with
+    | Ok task -> (
+        match seen with
+        | [] -> stepped task
+        | _ :: _ -> stepped (Labelled { sources = List.sort_uniq compare seen; task }))
+    | Error failure -> Lwt.return (Ok (Finished (Error failure), Handler.Overlay.empty))
+  in
+  fuel.burnt (Interp.used program);
+  outcome
 
 let stopped = function
   | `Interp (Interp.Crashed reason) -> "main crashed: " ^ reason

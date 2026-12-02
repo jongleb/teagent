@@ -531,10 +531,15 @@ let () =
       let replayed = ref [] and os = profiled_as image in
       let _report =
         Lwt_main.run
-          (Driver.solve (Driver.replayed os recorded)
-             ~on:(fun event ->
-               replayed := event :: !replayed;
-               printed os event)
+          (Session.within
+             (Job.root ~clock:Lwt_unix.sleep os Job.Quota.unlimited)
+             (Driver.replayed os recorded)
+             ~on:(fun (event : Session.event) ->
+               match event.happened with
+               | Logged event ->
+                   replayed := event :: !replayed;
+                   printed os event
+               | Began _ | Merged _ | Proposed _ | Asking _ -> Lwt.return_unit)
              task)
       in
       let rec first index recorded replayed =

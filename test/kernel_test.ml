@@ -79,7 +79,7 @@ let () =
       recorded = [];
     }
   in
-  let unlimited os = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) os Job.Quota.unlimited in
+  let unlimited os = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept os Job.Quota.unlimited in
   let within job world =
     let events = ref [] in
     let report =
@@ -241,23 +241,23 @@ let () =
         (let os = Os.granted "/w" ~net:[] in
          let quota steps = Result.get_ok (Job.Quota.of_limits ~steps ~tokens:100 ~seconds:60 ~shells:5) in
          let alarm, ring = Lwt.wait () in
-         let root = Job.root ~clock:(fun _ -> alarm) os (quota 100) in
-         let child = Result.get_ok (Job.child root os (quota 1000)) in
-         let grandchild = Result.get_ok (Job.child child os (quota 1000)) in
-         let sibling = Result.get_ok (Job.child root os (quota 1000)) in
+         let root = Job.root ~clock:(fun _ -> alarm) ~journal:Job.Journal.unkept os (quota 100) in
+         let child = Result.get_ok (Job.child root ~journal:Job.Journal.unkept os (quota 1000)) in
+         let grandchild = Result.get_ok (Job.child child ~journal:Job.Journal.unkept os (quota 1000)) in
+         let sibling = Result.get_ok (Job.child root ~journal:Job.Journal.unkept os (quota 1000)) in
          let capped = Job.left grandchild Steps in
          Job.charge grandchild Steps 60;
          let shared = Job.left sibling Steps in
          Job.charge sibling Steps 50;
          let spent = (Lwt.state (Job.ended grandchild), Lwt.state (Job.ended child)) in
-         let late = Job.child child os (quota 1) in
-         let timed = Job.root ~clock:(fun _ -> alarm) os (quota 100) in
+         let late = Job.child child ~journal:Job.Journal.unkept os (quota 1) in
+         let timed = Job.root ~clock:(fun _ -> alarm) ~journal:Job.Journal.unkept os (quota 100) in
          Lwt.wakeup ring ();
          match (capped, shared, spent, late, Lwt.state (Job.ended timed), Job.Quota.of_limits ~steps:(-1) ~tokens:0 ~seconds:0 ~shells:0) with
          | 100, 40, (Return (Spent Steps), Return (Spent Steps)), Error _, Return Overtime, Error _ -> None
          | _ -> Some "jobs: quotas did not narrow, did not add up the tree, or did not end the subtree");
         (let os = Result.get_ok (handed (fresh ())) in
-         let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) os (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:1_000_000 ~seconds:60 ~shells:5)) in
+         let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept os (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:1_000_000 ~seconds:60 ~shells:5)) in
          let scripted = world os in
          let model =
            Server.Model.served ~longest:max_int (fun ~system ~limit messages ->
@@ -271,7 +271,7 @@ let () =
          | Error (Killed "the job used up its tokens"), Killed _ :: Ran _ :: _, _ when settled report events -> None
          | _ -> Some "jobs: a session whose next turn no longer fits its tokens was not killed before the turn");
         (let os = Result.get_ok (handed (fresh ())) in
-         let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) os (Result.get_ok (Job.Quota.of_limits ~steps:50 ~tokens:max_int ~seconds:60 ~shells:5)) in
+         let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept os (Result.get_ok (Job.Quota.of_limits ~steps:50 ~tokens:max_int ~seconds:60 ~shells:5)) in
          match within job (world os) with
          | { ending = Error (Killed "the job used up its steps"); _ }, _ -> None
          | _ -> Some "jobs: a session past its steps was not killed");
@@ -405,7 +405,7 @@ let () =
          | Ok _, Finished result when denied result && !effects = [] -> None
          | _ -> Some "known issue: the forged project handle no longer compiles, or its write is not refused at run time");
         (let tokens amount = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:amount ~seconds:60 ~shells:5) in
-         let fresh_job amount = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) (Os.granted "/w" ~net:[]) (tokens amount) in
+         let fresh_job amount = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) (tokens amount) in
          let limits = ref [] in
          let model =
            Server.Model.served ~longest:300 (fun ~system:_ ~limit _ ->
@@ -451,7 +451,7 @@ let () =
            "module Main exposing (main)\n\nimport Agent exposing (..)\nimport Model\n\n\nmain : Task Model.ModelErr String\nmain =\n    "
            ^ body ^ "\n"
          in
-         let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) sealed (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:100_000 ~seconds:60 ~shells:5)) in
+         let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept sealed (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:100_000 ~seconds:60 ~shells:5)) in
          let model =
            Server.Model.served ~longest:1000 (fun ~system:_ ~limit:_ _ ->
                Lwt.return (Ok { Llm.text = "right"; usage = { Llm.unused with input = 40; output = 2 } }))
@@ -781,6 +781,63 @@ let () =
               | true, Finished (Ok _), [ _ ] -> true
               | false, Finished result, [] -> denied result
               | _, _, _ -> false) );
+      ( "a replayed job gives its host's turns the same answers without the model",
+        fun () ->
+          property "a replayed job gives its host's turns the same answers without the model"
+            QCheck2.Gen.(
+              pair (int_range 50 3000)
+                (list_size (int_range 1 10)
+                   (triple (string_size ~gen:printable (int_bound 60)) (int_bound 9) (pair (int_bound 400) (int_bound 400)))))
+            (fun (quota, turns) ->
+              let never _ = fst (Lwt.wait ()) in
+              let tokens = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:quota ~seconds:60 ~shells:5) in
+              let answered job model =
+                List.map
+                  (fun (text, _, _) ->
+                    ( Lwt_main.run (Server.Model.turn model job ~system:"Plan." [ { Llm.role = User; text } ]),
+                      Job.left job Tokens ))
+                  turns
+              in
+              let written = ref [] in
+              let live =
+                Job.root ~clock:never
+                  ~journal:(Job.Journal.kept (fun event -> Lwt.return (written := event :: !written)))
+                  (Os.granted "/w" ~net:[]) tokens
+              in
+              let next = ref turns in
+              let model =
+                Server.Model.served ~longest:300 (fun ~system:_ ~limit _ ->
+                    match !next with
+                    | [] -> Lwt.return (Error (`Llm (Llm.Transport "no turn")))
+                    | (text, kind, (input, output)) :: rest -> (
+                        next := rest;
+                        match kind with
+                        | 0 ->
+                            Job.kill live "Stop";
+                            fst (Lwt.wait ())
+                        | 1 -> Lwt.return (Error (`Llm (Llm.Status { code = 529; body = text })))
+                        | 2 -> Lwt.return (Error (`Llm (Llm.Refusal text)))
+                        | _ ->
+                            Lwt.return
+                              (Ok { Llm.text; usage = { Llm.unused with input; output = min output limit; cached = kind } })))
+              in
+              let first = answered live model in
+              let recorded =
+                List.rev_map
+                  (fun event -> Result.get_ok (Driver.event_of_json (Yojson.Safe.from_string (Yojson.Safe.to_string (Driver.event_to_json event)))))
+                  !written
+              in
+              let called = ref 0 in
+              let replayed =
+                Job.root ~clock:never ~journal:(Job.Journal.replayed recorded) (Os.granted "/w" ~net:[]) tokens
+              in
+              let again =
+                answered replayed
+                  (Server.Model.served ~longest:300 (fun ~system:_ ~limit:_ _ ->
+                       incr called;
+                       Lwt.return (Error (`Llm (Llm.Transport "the model was called")))))
+              in
+              first = again && !called = 0 && Lwt.state (Job.ended live) = Lwt.state (Job.ended replayed)) );
       ( "a model turn never takes a job past its tokens",
         fun () ->
           property "a model turn never takes a job past its tokens"
@@ -789,7 +846,7 @@ let () =
                 (list_size (int_range 1 8) (pair (int_bound 3000) (float_bound_inclusive 1.))))
             (fun (quota, longest, turns) ->
               let job =
-                Job.root ~clock:(fun _ -> fst (Lwt.wait ())) (Os.granted "/w" ~net:[])
+                Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[])
                   (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:quota ~seconds:60 ~shells:5))
               in
               let charged = ref 0 in
@@ -838,7 +895,7 @@ let () =
               in
               Result.is_ok (Os.within ~parent:base narrowed)
               && Result.is_error (Os.within ~parent:narrowed (Os.granted "/w" ~net:[]))
-              && Result.is_ok (Job.child (unlimited base) narrowed Job.Quota.unlimited)) );
+              && Result.is_ok (Job.child (unlimited base) ~journal:Job.Journal.unkept narrowed Job.Quota.unlimited)) );
     ]
   in
   let scenario = QCheck2.Gen.(pair (int_bound 14) (oneof_list [ `After; `Blocked ])) in

@@ -18,26 +18,111 @@ module Model = struct
       / 2)
       + 1
     in
+    let tool =
+      Value.Call
+        {
+          name = "model.turn";
+          argument =
+            V_record
+              [
+                ( "asked",
+                  V_string
+                    (Digest.to_hex
+                       (Digest.string
+                          (String.concat ""
+                             (List.map
+                                (fun text -> Printf.sprintf "%d:%s" (String.length text) text)
+                                (system
+                                :: List.concat_map
+                                     (fun (message : Llm.message) ->
+                                       [ (match message.role with User -> "user" | Assistant -> "assistant"); message.text ])
+                                     messages))))) );
+              ];
+        }
+    in
     match Job.hold job Tokens ~least:(estimate + 1) ~most:(estimate + min model.longest (max_int - estimate)) with
     | Error ending -> Lwt.return (Error (`Killed (Job.explained ending)))
     | Ok held -> (
-        let+ outcome =
-          Lwt.pick
-            [
-              Lwt.map (fun replied -> `Replied replied) (model.answer ~system ~limit:(Job.held held - estimate) messages);
-              Lwt.map (fun ending -> `Ended ending) (Lwt.no_cancel (Job.ended job));
-            ]
+        let settled = function
+          | Ok (reply : Llm.reply) ->
+              Job.spend held (reply.usage.input + reply.usage.cached + reply.usage.written + reply.usage.output);
+              Ok reply
+          | Error problem ->
+              Job.spend held 0;
+              Error problem
         in
-        match outcome with
-        | `Replied (Ok (reply : Llm.reply)) ->
-            Job.spend held (reply.usage.input + reply.usage.output);
-            Ok reply
-        | `Replied (Error (`Llm problem)) ->
-            Job.spend held 0;
-            Error (`Llm problem)
-        | `Ended ending ->
-            Job.spend held 0;
-            Error (`Killed (Job.explained ending)))
+        match Job.recalled job tool with
+        | Ended ending -> Lwt.return (settled (Error (`Killed (Job.explained ending))))
+        | Answered recorded ->
+            Lwt.return
+              (settled
+                 (match recorded with
+                 | Ok
+                     (V_record
+                       [
+                         ("cached", V_number cached);
+                         ("input", V_number input);
+                         ("output", V_number output);
+                         ("text", V_string text);
+                         ("written", V_number written);
+                       ]) ->
+                     Ok
+                       {
+                         Llm.text;
+                         usage =
+                           {
+                             input = Float.to_int input;
+                             output = Float.to_int output;
+                             cached = Float.to_int cached;
+                             written = Float.to_int written;
+                           };
+                       }
+                 | Error (V_record [ ("body", V_string body); ("code", V_number code) ]) ->
+                     Error (`Llm (Llm.Status { code = Float.to_int code; body }))
+                 | Error (V_record [ ("transport", V_string problem) ]) -> Error (`Llm (Llm.Transport problem))
+                 | Error (V_record [ ("refusal", V_string problem) ]) -> Error (`Llm (Llm.Refusal problem))
+                 | Error (V_record [ ("unreadable", V_string problem) ]) -> Error (`Llm (Llm.Unreadable problem))
+                 | Ok _ | Error _ -> Error (`Llm (Llm.Unreadable "the journal's entry for this turn is not a reply"))))
+        | Live -> (
+            let* outcome =
+              Lwt.pick
+                [
+                  Lwt.map (fun replied -> `Replied replied) (model.answer ~system ~limit:(Job.held held - estimate) messages);
+                  Lwt.map (fun ending -> `Ended ending) (Lwt.no_cancel (Job.ended job));
+                ]
+            in
+            match outcome with
+            | `Replied replied ->
+                let+ () =
+                  Job.logged job
+                    (Performed
+                       {
+                         tool;
+                         result =
+                           (match replied with
+                           | Ok (reply : Llm.reply) ->
+                               Ok
+                                 (V_record
+                                    [
+                                      ("cached", V_number (Float.of_int reply.usage.cached));
+                                      ("input", V_number (Float.of_int reply.usage.input));
+                                      ("output", V_number (Float.of_int reply.usage.output));
+                                      ("text", V_string reply.text);
+                                      ("written", V_number (Float.of_int reply.usage.written));
+                                    ])
+                           | Error (`Llm (Status { code; body })) ->
+                               Error (V_record [ ("body", V_string body); ("code", V_number (Float.of_int code)) ])
+                           | Error (`Llm (Transport problem)) -> Error (V_record [ ("transport", V_string problem) ])
+                           | Error (`Llm (Refusal problem)) -> Error (V_record [ ("refusal", V_string problem) ])
+                           | Error (`Llm (Unreadable problem)) -> Error (V_record [ ("unreadable", V_string problem) ]));
+                         staged = [];
+                       })
+                in
+                settled (Result.map_error (fun (`Llm problem) -> `Llm problem) replied)
+            | `Ended ending ->
+                let reason = Job.explained ending in
+                let+ () = Job.logged job (Killed reason) in
+                settled (Error (`Killed reason))))
 
   let asking model job ~system messages =
     let* turned = turn model job ~system messages in

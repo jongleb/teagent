@@ -12,11 +12,22 @@ end
 type counted = Steps | Tokens | Shells
 type ending = Killed of string | Spent of counted | Overtime
 
+module Journal = struct
+  type t = Unkept | Kept of (Driver.event -> unit Lwt.t) | Replayed of Driver.event list ref
+
+  let unkept = Unkept
+  let kept write = Kept write
+  let replayed recorded = Replayed (ref recorded)
+end
+
+type recall = Live | Answered of (Value.t, Value.t) result | Ended of ending
+
 type t = {
   os : Os.t;
   quota : Quota.t;
   above : t list;
   clock : float -> unit Lwt.t;
+  journal : Journal.t;
   mutable below : t list;
   mutable spent : (counted * int) list;
   ended : ending Lwt.t;
@@ -35,24 +46,24 @@ let rec finished job ending =
       Lwt.wakeup job.finish ending;
       List.iter (fun below -> finished below ending) job.below
 
-let started ~clock os quota above =
+let started ~clock ~journal os quota above =
   let ended, finish = Lwt.wait () in
-  let job = { os; quota; above; clock; below = []; spent = []; ended; finish } in
+  let job = { os; quota; above; clock; journal; below = []; spent = []; ended; finish } in
   (match quota.seconds with
   | seconds when seconds = max_int -> ()
   | seconds -> Lwt.async (fun () -> Lwt.map (fun () -> finished job Overtime) (clock (Float.of_int seconds))));
   job
 
-let root ~clock os quota = started ~clock os quota []
+let root ~clock ~journal os quota = started ~clock ~journal os quota []
 
-let child parent os (quota : Quota.t) =
+let child parent ~journal os (quota : Quota.t) =
   match Lwt.is_sleeping parent.ended with
   | false -> Error "the job has ended, so nothing more starts under it"
   | true ->
       Result.map
         (fun os ->
           let job =
-            started ~clock:parent.clock os
+            started ~clock:parent.clock ~journal os
               {
                 steps = min quota.steps parent.quota.steps;
                 tokens = min quota.tokens parent.quota.tokens;
@@ -99,6 +110,29 @@ let hold job counted ~least ~most =
   | (Sleep | Fail _), _ ->
       finished job (Spent counted);
       Error (Spent counted)
+
+let logged job event =
+  match job.journal with Kept write -> write event | Unkept | Replayed _ -> Lwt.return_unit
+
+let recalled job (tool : Value.tool) =
+  match job.journal with
+  | Unkept | Kept _ -> Live
+  | Replayed left -> (
+      let rec taken = function
+        | [] -> None
+        | (entry : Driver.event) :: rest -> (
+            match entry with
+            | Performed { tool = recorded; result; _ } when recorded = tool -> Some (Answered result, rest)
+            | Killed reason ->
+                finished job (Killed reason);
+                Some (Ended (Killed reason), rest)
+            | _ -> Option.map (fun (recall, others) -> (recall, entry :: others)) (taken rest))
+      in
+      match taken !left with
+      | Some (recall, rest) ->
+          left := rest;
+          recall
+      | None -> Answered (Error (V_string "the journal has no such call here")))
 
 let held hold = hold.amount
 let spend hold used = charge hold.job hold.counted (used - hold.amount)

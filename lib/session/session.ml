@@ -214,6 +214,6 @@ let driven job (world : Driver.world) ~on ~cancelled task =
       | other -> Lwt.reraise other)
 
 let solve world ~on ~cancelled task =
-  driven (Job.root ~clock:(fun _ -> fst (Lwt.wait ())) world.Driver.os Job.Quota.unlimited) world ~on ~cancelled task
+  driven (Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept world.Driver.os Job.Quota.unlimited) world ~on ~cancelled task
 
 let within job world ~on task = driven job { world with os = Job.os job } ~on ~cancelled:(fst (Lwt.wait ())) task

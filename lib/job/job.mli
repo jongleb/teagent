@@ -20,16 +20,34 @@ type ending =
   | Spent of counted  (** It or a job above it went past its quota of this. *)
   | Overtime  (** It or a job above it ran past its seconds. *)
 
-(** A node of the job tree: an OS, a quota, and the jobs under it. *)
+(** Where a job's journal of server calls goes. *)
+module Journal : sig
+  type t
+
+  val unkept : t
+  val kept : (Driver.event -> unit Lwt.t) -> t
+  val replayed : Driver.event list -> t
+end
+
+(** What a job's journal says about a server call. *)
+type recall =
+  | Live  (** The journal is not a replay: make the call. *)
+  | Answered of (Value.t, Value.t) result  (** The call's result, taken from the replayed journal. *)
+  | Ended of ending  (** The replayed journal says the job was killed here; it now is. *)
+
+(** A node of the job tree: an OS, a quota, a journal, and the jobs under it. *)
 type t
 
-val root : clock:(float -> unit Lwt.t) -> Os.t -> Quota.t -> t
-val child : t -> Os.t -> Quota.t -> (t, string) result
+val root : clock:(float -> unit Lwt.t) -> journal:Journal.t -> Os.t -> Quota.t -> t
+val child : t -> journal:Journal.t -> Os.t -> Quota.t -> (t, string) result
 val os : t -> Os.t
 val kill : t -> string -> unit
 val ended : t -> ending Lwt.t
 val charge : t -> counted -> int -> unit
 val left : t -> counted -> int
+
+val logged : t -> Driver.event -> unit Lwt.t
+val recalled : t -> Value.tool -> recall
 
 (** An amount set aside in a job and every job above it, until it is spent. *)
 type held

@@ -532,7 +532,7 @@ let () =
       let _report =
         Lwt_main.run
           (Session.within
-             (Job.root ~clock:Lwt_unix.sleep os Job.Quota.unlimited)
+             (Job.root ~clock:Lwt_unix.sleep ~journal:Job.Journal.unkept os Job.Quota.unlimited)
              (Driver.replayed os recorded)
              ~on:(fun (event : Session.event) ->
                match event.happened with

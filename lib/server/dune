@@ -1,4 +1,4 @@
 (library
  (name server)
  (public_name teagent.server)
- (libraries job llm lwt))
+ (libraries driver job llm value lwt))

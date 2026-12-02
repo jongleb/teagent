@@ -15,7 +15,7 @@ let () =
       | other -> Error (Value.V_string ("no answer for " ^ other)))
   in
   let ran program task =
-    match fst (Lwt_main.run (Handler.interpret (Handler.answering answered) program () task)) with
+    match fst (Lwt_main.run (Handler.interpret Kernel.Table.empty (Handler.answering answered) program () task)) with
     | Finished (Ok message) -> Ok message
     | Finished (Error _) | Stopped _ | Reached _ -> Error (`Live "a task did not end in a message")
   in
@@ -133,7 +133,7 @@ let () =
                    Result.bind (Live.started program main) (fun (live, tasks) ->
                        match tasks with
                        | [ task ] -> (
-                           match fst (Lwt_main.run (Handler.interpret (Handler.answering answered) program () task)) with
+                           match fst (Lwt_main.run (Handler.interpret Kernel.Table.empty (Handler.answering answered) program () task)) with
                            | Finished (Ok message) -> Result.bind (Live.updated live message) (fun (live, _) -> Live.drawn live)
                            | _ -> Error (`Live "the post did not end in a message"))
                        | _ -> Error (`Live "init did not post once"))

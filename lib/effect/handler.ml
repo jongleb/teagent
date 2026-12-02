@@ -643,7 +643,7 @@ let booted boot ~class_of ~rules ~person ~journal base =
               (fun () -> Lwt.return (Trace_core.exit_span span)));
   }
 
-let interpret handler program state (task : Value.task) =
+let interpret table handler program state (task : Value.task) =
   let rec interpret ~pc state (task : Value.task) =
     let continued callback value state =
       match Interp.apply program callback value with
@@ -658,6 +658,20 @@ let interpret handler program state (task : Value.task) =
       | Stopped rest -> (Stopped (rebuild rest), state)
       | Finished _ | Reached _ -> (outcome, state)
     in
+    let called tool seen =
+      let+ step = handler.perform tool pc state in
+      let stamped value = Value.labelled (Value.sources tool) (seen value) in
+      match step with
+      | Performed (result, state) ->
+          ( Finished
+              (Result.fold
+                 ~ok:(fun value -> Ok (stamped value))
+                 ~error:(fun value -> Error (`Failed (stamped value)))
+                 result),
+            state )
+      | Blocked -> (Stopped task, state)
+      | Exhausted -> (Finished (Error `Exhausted), state)
+    in
     match task with
     | Succeed value -> Lwt.return (Finished (Ok value), state)
     | Fail value -> Lwt.return (Finished (Error (`Failed value)), state)
@@ -669,19 +683,64 @@ let interpret handler program state (task : Value.task) =
           | Finished (Error (`Interp _ | `Exhausted)) | Reached _ -> outcome
           | Stopped rest -> Stopped (Labelled { sources; task = rest })),
           state )
-    | Tool tool -> (
-        let+ step = handler.perform tool pc state in
-        let stamped = Value.labelled (Value.sources tool) in
-        match step with
-        | Performed (result, state) ->
-            ( Finished
-                (Result.fold
-                   ~ok:(fun value -> Ok (stamped value))
-                   ~error:(fun value -> Error (`Failed (stamped value)))
-                   result),
-              state )
-        | Blocked -> (Stopped task, state)
-        | Exhausted -> (Finished (Error `Exhausted), state))
+    | Tool tool -> called tool Fun.id
+    | Held { handle; presented; tool } -> (
+        let inside (directory : Tools.Path.t) path = (directory :> string) ^ "/" ^ path in
+        let placed (reached : Kernel.Object.t) (tool : Value.tool) =
+          match (reached, tool) with
+          | Project, (Read _ | Write _ | Edit _ | Grep _) | Shell, Shell _ -> Ok (tool, Fun.id)
+          | Under directory, Read path -> Ok (Value.Read (inside directory path), Fun.id)
+          | Under directory, Write { path; content } ->
+              Ok (Value.Write { path = inside directory path; content }, Fun.id)
+          | Under directory, Edit edit -> Ok (Value.Edit { edit with path = inside directory edit.path }, Fun.id)
+          | Under directory, Grep { pattern; glob } ->
+              let prefix = (directory :> string) ^ "/" in
+              Ok
+                ( Value.Grep { pattern; glob = prefix ^ glob },
+                  function
+                  | Value.V_list found ->
+                      Value.V_list
+                        (List.map
+                           (function
+                             | Value.V_record fields ->
+                                 Value.V_record
+                                   (List.map
+                                      (function
+                                        | "path", Value.V_string path when String.starts_with ~prefix path ->
+                                            ( "path",
+                                              Value.V_string
+                                                (String.sub path (String.length prefix)
+                                                   (String.length path - String.length prefix)) )
+                                        | field -> field)
+                                      fields)
+                             | other -> other)
+                           found)
+                  | other -> other )
+          | (Project | Under _), Shell _ -> Error "this handle reaches files, not commands"
+          | Shell, (Read _ | Write _ | Edit _ | Grep _) -> Error "this handle runs commands, not files"
+          | _, (Call _ | Enter _ | Leave | Merge _) -> Error "this call does not go through a handle"
+        in
+        let needed : (Kernel.Right.t, string) result =
+          match tool with
+          | Read _ | Grep _ -> Ok Read
+          | Write _ | Edit _ -> Ok Write
+          | Shell _ -> Ok Exec
+          | Call _ | Enter _ | Leave | Merge _ -> Error "this call does not go through a handle"
+        in
+        match
+          Result.bind needed (fun right ->
+              Result.bind (Kernel.Table.reached table ~number:handle ~presented right) (fun reached ->
+                  placed reached tool))
+        with
+        | Ok (tool, seen) -> called tool seen
+        | Error reason ->
+            Lwt.return
+              ( Finished
+                  (Error
+                     (`Failed
+                       (Value.V_constr
+                          { constructor = { module_name = "Agent"; name = "Denied" }; arguments = [ V_string reason ] }))),
+                state ))
     | Hole hole -> Lwt.return (Reached hole, state)
     | And_then { callback; task } -> (
         let* outcome, state = interpret ~pc state task in

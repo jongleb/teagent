@@ -84,4 +84,5 @@ val booted :
   journal:('state t -> 'state t) ->
   'state t ->
   'state t
-val interpret : 'state t -> Interp.t -> 'state -> Value.task -> (outcome * 'state) Lwt.t
+val interpret :
+  Kernel.Table.t -> 'state t -> Interp.t -> 'state -> Value.task -> (outcome * 'state) Lwt.t

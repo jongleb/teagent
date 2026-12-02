@@ -26,6 +26,8 @@ module Calls : sig
   val without : Data.Kernel.agent list -> t -> t
   val plugging : Device.t list -> t -> t
   val unplugged : Device.t list -> t -> t
+  val handing : Kernel.Table.t -> t -> t
+  val handles : t -> Kernel.Table.t
   val source : t -> string
 end
 

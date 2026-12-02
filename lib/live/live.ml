@@ -144,7 +144,7 @@ let powers ~devices modules =
         | Kernel (Agent_read | Agent_grep) -> Reads
         | Kernel
             ( Agent_write | Agent_edit | Agent_shell | Agent_hole | Agent_enter | Agent_leave | Agent_merge
-            | Agent_call | Task_succeed | Task_fail | Task_and_then | Task_map | Task_map_err
+            | Agent_call | Agent_through | Task_succeed | Task_fail | Task_and_then | Task_map | Task_map_err
             | Task_on_error | Task_batch ) ->
             Changes
         | Driver ("fetch.get" | "model.judge") -> Sends

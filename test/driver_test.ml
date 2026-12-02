@@ -1110,7 +1110,7 @@ readsSecrets call =\n\
              Some
                "held: a file other programs run was written without the person, the rest was \
                 lost, or undo and replay disagree");
-        (match In_channel.with_open_text (Printf.sprintf "sessions/abi%d.jsonl" Os.abi) In_channel.input_lines with
+        (match In_channel.with_open_text "sessions/abi2.jsonl" In_channel.input_lines with
         | header :: lines -> (
             let os =
               Os.only (List.filter (fun call -> call <> Os.Person) (List.map snd Os.calls)) (Os.granted "/project" ~net:[])
@@ -1120,7 +1120,7 @@ readsSecrets call =\n\
                 List.map (fun line -> Driver.event_of_json (Yojson.Safe.from_string line)) lines )
             with
             | `Assoc [ ("task", `String task); ("directory", _); ("abi", `Int abi); ("image", `String image) ], decoded
-              when abi = Os.abi && String.equal image (Os.image os) -> (
+              when Result.is_ok (Os.replays ~abi ~image os) -> (
                 let recorded = List.filter_map Result.to_option decoded in
                 let events = ref [] in
                 let _ =
@@ -1134,11 +1134,8 @@ readsSecrets call =\n\
                 in
                 match (List.length recorded = List.length decoded, List.rev !events = recorded) with
                 | true, true -> None
-                | _ -> Some "abi: the session logged under this ABI no longer replays exactly")
-            | _ ->
-                Some
-                  ("abi: the logged session names another ABI or image; this OS is image "
-                 ^ Os.image os ^ ". Bump Os.abi if the ABI changed, or log the session again"))
+                | _ -> Some "abi: the session logged under ABI 2 no longer replays exactly")
+            | _ -> Some "abi: a session logged under ABI 2 is refused; ABI 3 must replay it")
         | [] -> Some "abi: the logged session is empty");
         (let booted layers =
            let workspace = fresh () in

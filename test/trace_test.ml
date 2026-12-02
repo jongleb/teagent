@@ -64,7 +64,7 @@ let () =
       ~person:(fun _ -> Lwt.return Device.Declines)
       ~journal:Fun.id (Handler.run (Tools.at workspace))
   in
-  ignore (Lwt_main.run (Handler.interpret denying (Interp.load ~budget:(Each 1000) []) () (Tool (Read "a.txt"))));
+  ignore (Lwt_main.run (Handler.interpret Kernel.Table.empty denying (Interp.load ~budget:(Each 1000) []) () (Tool (Read "a.txt"))));
   let counter = In_channel.with_open_text "live/Counter.elm" In_channel.input_all in
   let main : Value.global = { module_name = "Counter"; name = "main" } in
   (match Lang.compile_modules Lang.Calls.pure [ ("Counter", counter) ] ~entries:[ main ] with

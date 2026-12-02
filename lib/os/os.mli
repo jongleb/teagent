@@ -25,6 +25,9 @@ val mounting : (Tools.Path.t * Tools.mount) list -> t -> t
 val reading : string list -> t -> t
 val reaching : string list -> t -> t
 val narrowed : Yojson.Safe.t -> t -> (t, string) result
+val granting : (string * Kernel.Handle.t) list -> t -> (t, string) result
+val keeping : string list -> t -> t
+val within : parent:t -> t -> (t, string) result
 
 (** What an OS allows, to read; building one this way gives no OS. *)
 type view = {
@@ -35,6 +38,7 @@ type view = {
   boot : Handler.Boot.t;  (** The layers around the tools; a narrower OS only lowers the budget. *)
   seconds : int;  (** How long one command may run; a narrower OS only lowers it. *)
   apis : Api.t list;  (** HTTP APIs the person described; programs call them with types. *)
+  handles : (string * Kernel.Handle.t) list;  (** Named in the Agent module, numbered from 1 in order. *)
 }
 
 val view : t -> view
@@ -53,3 +57,4 @@ val exposure : t -> Lang.call list -> exposure option
 val decided : t -> Value.tool list -> Value.tool -> Value.source list -> Handler.verdict
 val abi : int
 val image : t -> string
+val replays : abi:int -> image:string -> t -> (t, string) result

@@ -1,4 +1,4 @@
 (library
  (name value)
  (public_name teagent.value)
- (libraries dartea.ir tools yojson))
+ (libraries dartea.ir kernel tools yojson))

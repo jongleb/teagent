@@ -93,7 +93,7 @@ let run t ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
   in
   let program = Interp.load ~budget:(Total 10_000_000) t.modules in
   let rec stepped task =
-    let* outcome, overlay = Handler.interpret replaying program Handler.Overlay.empty task in
+    let* outcome, overlay = Handler.interpret (Lang.Calls.handles t.calls) replaying program Handler.Overlay.empty task in
     match outcome with
     | Stopped rest -> (
         let* settled = settle overlay in

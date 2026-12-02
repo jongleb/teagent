@@ -21,6 +21,7 @@ type view = {
   boot : Handler.Boot.t;
   seconds : int;
   apis : Api.t list;
+  handles : (string * Kernel.Handle.t) list;
 }
 
 type t = {
@@ -43,6 +44,7 @@ let granted ?(apis = []) root ~net =
         boot = Handler.Boot.standard;
         seconds = 1800;
         apis;
+        handles = [];
       };
     skills = [];
     saved = [];
@@ -360,6 +362,120 @@ let table os =
        | [] -> []
        | apis -> Device.Catalog :: List.map (fun api -> Device.Api api) apis)
   |> Lang.Calls.taught (os.skills @ os.saved)
+  |> Lang.Calls.handing (Kernel.Table.of_named os.allows.handles)
+
+let ambient allows =
+  let rights =
+    List.concat_map
+      (function
+        | Read | Grep -> [ Kernel.Right.Read ]
+        | Write | Edit -> [ Write ]
+        | Bash -> [ Exec ]
+        | Run | Fetch | Model | Person -> [])
+      allows.offers
+  in
+  [ Kernel.Handle.granted Project rights; Kernel.Handle.granted Shell rights ]
+
+let granting handles os =
+  let checked =
+    List.fold_left
+      (fun collected (name, handle) ->
+        Result.bind collected (fun named ->
+            let taken = List.exists (fun (other, _) -> String.equal other name) named in
+            let shaped =
+              String.length name > 0
+              && (match name.[0] with 'a' .. 'z' -> true | _ -> false)
+              && String.for_all (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true | _ -> false) name
+            in
+            match (shaped, taken) with
+            | false, _ -> Error (name ^ " is not a name a program can use: write it as lowerCamelCase")
+            | true, true -> Error ("two handles are called " ^ name)
+            | true, false ->
+                Result.map_error
+                  (fun reason -> "the handle " ^ name ^ " is not granted: " ^ reason)
+                  (Result.map
+                     (fun handle -> named @ [ (name, handle) ])
+                     (List.fold_left
+                        (fun found from ->
+                          match found with Ok _ -> found | Error _ -> Kernel.Handle.derived ~from handle)
+                        (Error "the OS holds nothing to derive it from")
+                        (ambient os.allows @ List.map snd named)))))
+      (Ok os.allows.handles) handles
+  in
+  Result.bind checked (fun handles ->
+      let handed = narrowing (fun allows -> { allows with handles }) os in
+      Result.map
+        (fun _ -> handed)
+        (Result.map_error
+           (fun report -> "the handles do not fit in the Agent module:\n" ^ report)
+           (Lang.compile (table handed)
+              "module Main exposing (main)\n\nimport Agent exposing (Task, succeed)\n\n\nmain : Task Never ()\nmain =\n    succeed ()\n")))
+
+let keeping names os =
+  narrowing
+    (fun allows -> { allows with handles = List.filter (fun (name, _) -> List.mem name names) allows.handles })
+    os
+
+let within ~parent os =
+  let held = parent.allows and asked = os.allows in
+  let prefixed earlier later =
+    List.length earlier <= List.length later
+    && List.filteri (fun index _ -> index < List.length earlier) later = earlier
+  in
+  let budget (boot : Handler.Boot.t) =
+    List.find_map
+      (function Handler.Boot.Budget calls -> Some calls | Policy | Journal -> None)
+      (boot :> Handler.Boot.layer list)
+  in
+  let wider =
+    List.filter_map Fun.id
+      [
+        (match String.equal parent.root os.root with true -> None | false -> Some "it works in another directory");
+        (match List.filter (fun (_, call) -> List.mem call asked.offers && not (List.mem call held.offers)) calls with
+        | [] -> None
+        | extra -> Some ("it offers calls the parent does not: " ^ String.concat ", " (List.map fst extra)));
+        (match prefixed held.mounts asked.mounts with true -> None | false -> Some "it drops a mount of the parent");
+        (match (held.reads, asked.reads) with
+        | Anywhere, _ -> None
+        | Within _, Anywhere -> Some "it reads anywhere, and the parent does not"
+        | Within _, Within paths -> (
+            match (reading paths parent).allows.reads with
+            | Within kept when List.length kept = List.length paths -> None
+            | Within _ | Anywhere -> Some "it reads outside the paths the parent reads"));
+        (match (reaching asked.net parent).allows.net = asked.net with
+        | true -> None
+        | false -> Some "it reaches hosts the parent does not");
+        (match (budget held.boot, budget asked.boot) with
+        | None, _ -> None
+        | Some most, Some calls when calls <= most -> None
+        | Some _, (Some _ | None) -> Some "its budget of calls is larger than the parent's");
+        (match asked.seconds <= held.seconds with
+        | true -> None
+        | false -> Some "its commands may run longer than the parent's");
+        (match
+           List.for_all
+             (fun api -> List.exists (fun other -> String.equal (Api.name other) (Api.name api)) held.apis)
+             asked.apis
+         with
+        | true -> None
+        | false -> Some "it calls APIs the parent does not");
+        (match prefixed parent.rules os.rules with true -> None | false -> Some "it drops rules of the parent");
+        (match
+           List.filter_map
+             (fun (name, handle) ->
+               Option.fold ~none:(Some name) ~some:(fun _ -> None)
+                 (List.find_opt
+                    (fun from -> Result.is_ok (Kernel.Handle.derived ~from handle))
+                    (ambient held @ List.map snd held.handles)))
+             asked.handles
+         with
+        | [] -> None
+        | names -> Some ("it holds handles wider than the parent's: " ^ String.concat ", " names));
+      ]
+  in
+  match wider with
+  | [] -> Ok os
+  | reasons -> Error ("the OS is wider than its parent's: " ^ String.concat "; " reasons)
 
 let learned skill os =
   let name = Lang.Skill.name skill in
@@ -444,7 +560,7 @@ let exposure os calls =
     | Driver name, _ -> Some (name, [ `Inward ])
     | Computed, _ -> Some ("a driver call", [ `Inward; `Outward ])
     | ( Kernel
-          ( Agent_write | Agent_edit | Agent_enter | Agent_leave | Agent_merge | Agent_call
+          ( Agent_write | Agent_edit | Agent_enter | Agent_leave | Agent_merge | Agent_call | Agent_through
           | Task_succeed | Task_fail | Task_and_then | Task_map | Task_map_err | Task_on_error
           | Task_batch ),
         _ ) ->
@@ -461,16 +577,16 @@ let exposure os calls =
   | (_ :: _ as reads), (_ :: _ as inward), (_ :: _ as outward) -> Some { reads; inward; outward }
   | _ -> None
 
-let abi = 2
+let abi = 3
 
-let image os =
+let imaged version os =
   let texts strings = `List (List.map (fun text -> `String text) strings) in
   Digest.BLAKE256.to_hex
     (Digest.BLAKE256.string
        (Yojson.Safe.to_string
           (`Assoc
-             [
-               ("abi", `Int abi);
+             ([
+               ("abi", `Int version);
                ( "offers",
                  texts
                    (List.filter_map
@@ -511,4 +627,39 @@ let image os =
                ("skills", texts (List.sort String.compare (List.map Lang.Skill.source (os.skills @ os.saved))));
                ("seconds", `Int os.allows.seconds);
                ("rules", texts (List.map (fun (rules, _) -> Lang.Skill.source rules) os.rules));
-             ])))
+             ]
+             @
+             match version with
+             | 2 -> []
+             | _ ->
+                 [
+                   ( "handles",
+                     `List
+                       (List.map
+                          (fun (name, (handle : Kernel.Handle.t)) ->
+                            `Assoc
+                              [
+                                ("name", `String name);
+                                (match handle.reaches with
+                                | Project -> ("fs", `String ".")
+                                | Under directory -> ("fs", `String (directory :> string))
+                                | Shell -> ("shell", `Null));
+                                ("rights", texts (List.map Kernel.Right.name handle.rights));
+                              ])
+                          os.allows.handles) );
+                 ]))))
+
+let image os = imaged abi os
+
+let replays ~abi:logged ~image:recorded os =
+  match (logged, os.allows.handles) with
+  | 2, _ :: _ ->
+      Error "the log speaks ABI 2, which has no handles, and this OS grants handles"
+  | (2 | 3), _ -> (
+      match String.equal (imaged logged os) recorded with
+      | true -> Ok os
+      | false ->
+          Error
+            ("the log was made on image " ^ recorded ^ ", and this OS is image " ^ imaged logged os
+           ^ " under ABI " ^ string_of_int logged))
+  | _, _ -> Error (Printf.sprintf "the log speaks ABI %d, and this teagent replays ABI 2 and 3" logged)

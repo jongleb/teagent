@@ -54,6 +54,8 @@ and task =
   | On_error of { callback : closure; task : task }
   | Batch of task list
   | Hole of hole
+  | Held of { handle : int; presented : Kernel.Right.t list; tool : tool }
+      (** [tool] made through the handle numbered [handle], with the rights its copy kept. *)
   | Labelled of { sources : source list; task : task }
       (** A task whose choice or arguments depend on content from [sources]. *)
 

@@ -247,12 +247,12 @@ let () =
                   List.assoc_opt "abi" fields,
                   List.assoc_opt "image" fields )
               with
-              | Some (`String task), place, Some (`Int abi), Some (`String image) when abi = Os.abi ->
+              | Some (`String task), place, Some (`Int abi), Some (`String image) ->
                   Result.map
                     (fun events ->
                       ( task,
                         (match place with Some (`String place) -> Some place | _ -> None),
-                        image,
+                        (abi, image),
                         events ))
                     (List.fold_right
                        (fun line collected ->
@@ -263,9 +263,6 @@ let () =
                                    (Driver.event_of_json json)
                              | exception Yojson.Json_error reason -> Error reason))
                        lines (Ok []))
-              | Some (`String _), _, Some (`Int abi), Some (`String _) ->
-                  Error
-                    (Printf.sprintf "the log speaks ABI %d, and this teagent speaks ABI %d" abi Os.abi)
               | Some (`String _), _, _, _ ->
                   Error "the log was written before logs named their ABI and image"
               | _ -> Error "the first line does not name the task")
@@ -311,13 +308,12 @@ let () =
          (int_of_string_opt (String.trim (Option.value ~default:"" (In_channel.input_line stdin))))
          (fun number -> List.nth_opt answers (number - 1)))
   in
-  let profiled_as image =
-    let os = profiled () in
-    match String.equal (Os.image os) image with
-    | true -> os
-    | false ->
+  let profiled_as (abi, image) =
+    match Os.replays ~abi ~image (profiled ()) with
+    | Ok os -> os
+    | Error reason ->
         failed
-          ("The log was made on image " ^ image ^ ", and this OS is image " ^ Os.image os
+          ("The log cannot be replayed: " ^ reason
          ^ ".\nUse the same profile, skills, --net hosts and --ask as the session did.")
   in
   let tooled os =

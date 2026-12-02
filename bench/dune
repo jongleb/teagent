@@ -2,7 +2,7 @@
 
 (executable
  (name bench)
- (libraries driver handler interp lang llm tools value lwt lwt.unix))
+ (libraries driver handler interp kernel lang llm tools value lwt lwt.unix))
 
 (rule
  (alias runtest)

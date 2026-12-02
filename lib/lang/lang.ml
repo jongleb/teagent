@@ -181,9 +181,14 @@ module Skill = struct
 end
 
 module Calls = struct
-  type t = { dropped : Data.Kernel.agent list; plugged : Device.t list; skills : Skill.t list }
+  type t = {
+    dropped : Data.Kernel.agent list;
+    plugged : Device.t list;
+    skills : Skill.t list;
+    handles : Kernel.Table.t;
+  }
 
-  let all = { dropped = []; plugged = Device.all; skills = [] }
+  let all = { dropped = []; plugged = Device.all; skills = []; handles = Kernel.Table.empty }
 
   let pure =
     {
@@ -191,6 +196,7 @@ module Calls = struct
         [ Agent_read; Agent_write; Agent_edit; Agent_grep; Agent_shell; Agent_hole; Agent_enter; Agent_leave; Agent_merge ];
       plugged = [];
       skills = [];
+      handles = Kernel.Table.empty;
     }
 
   let taught skills calls =
@@ -205,6 +211,9 @@ module Calls = struct
           calls.skills skills;
     }
 
+  let handing handles calls = { calls with handles }
+  let handles calls = calls.handles
+
   let without kernels calls = { calls with dropped = List.sort_uniq compare (kernels @ calls.dropped) }
 
   let plugging devices calls = { calls with plugged = calls.plugged @ devices }
@@ -212,7 +221,7 @@ module Calls = struct
   let unplugged devices calls =
     { calls with plugged = List.filter (fun device -> not (List.mem device devices)) calls.plugged }
 
-  let cut { dropped; _ } =
+  let cut { dropped; handles; _ } =
     let rec blocks text =
       Option.fold ~none:[ text ]
         ~some:(fun at ->
@@ -235,7 +244,49 @@ module Calls = struct
                       match String.split_on_char ' ' block with [] -> block | name :: _ -> name)
                     (List.find_opt (( = ) kernel) dropped)))
     in
-    match blocks Agent.source with
+    let granted =
+      List.mapi
+        (fun index (name, (handle : Kernel.Handle.t)) ->
+          let rights separator =
+            "{"
+            ^ String.concat ","
+                (List.map
+                   (fun right ->
+                     let field = Kernel.Right.name right in
+                     " " ^ field ^ separator ^ String.capitalize_ascii field)
+                   handle.rights)
+            ^ " }"
+          in
+          ( name,
+            Printf.sprintf "%s : Handle %s %s\n%s =\n    Handle %d %s\n" name
+              (match handle.reaches with Project | Under _ -> "Fs" | Shell -> "Shell")
+              (rights " : ") name
+              (index + 1)
+              (rights " = ") ))
+        (Kernel.Table.named handles)
+    in
+    let source =
+      match granted with
+      | [] -> Agent.source
+      | _ :: _ ->
+          let header, body =
+            Option.fold ~none:(Agent.source, "")
+              ~some:(fun at ->
+                (String.sub Agent.source 0 at, String.sub Agent.source at (String.length Agent.source - at)))
+              (found "\n    )\n" Agent.source)
+          in
+          String.concat ""
+            [
+              header;
+              "\n    , Handle, Fs, Shell, Read, Write, Exec\n    , readIn\n    , writeIn\n    , editIn\n    , grepIn\n    , shellIn\n    , duplicate";
+              String.concat "" (List.map (fun (name, _) -> "\n    , " ^ name) granted);
+              body;
+              "\n\n";
+              Agent.handles;
+              String.concat "" (List.map (fun (_, declaration) -> "\n\n" ^ declaration) granted);
+            ]
+    in
+    match blocks source with
     | [] -> ("", [])
     | header :: declarations ->
         let kept, names =
@@ -698,7 +749,7 @@ let calls modules =
                         kernel) ->
                        Some (Kernel kernel)
                    | `Kernel
-                       ( Data.Kernel.Agent_call | Task_succeed | Task_fail | Task_and_then
+                       ( Data.Kernel.Agent_call | Agent_through | Task_succeed | Task_fail | Task_and_then
                        | Task_map | Task_map_err | Task_on_error | Task_batch )
                    | `Named _ ->
                        None)

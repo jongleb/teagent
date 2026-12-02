@@ -786,10 +786,38 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
                    | Task_map -> Map { callback; task }
                    | Task_map_err -> Map_err { callback; task }
                    | Task_on_error | Agent_read | Agent_write | Agent_edit | Agent_grep | Agent_shell
-                   | Agent_hole | Agent_call | Agent_enter | Agent_leave | Agent_merge | Task_succeed
-                   | Task_fail | Task_batch ->
+                   | Agent_hole | Agent_call | Agent_enter | Agent_leave | Agent_merge | Agent_through
+                   | Task_succeed | Task_fail | Task_batch ->
                        On_error { callback; task }))
           | _ -> stuck ("a task kernel with the wrong arguments: " ^ Data.Name.to_string name))
+      | Some Agent_through, [ handle; built ] -> (
+          let held, handle = Value.plain handle and called, built = peeled built in
+          let carried, built =
+            match built with
+            | V_task (Labelled { sources; task }) -> (sources, Value.V_task task)
+            | _ -> ([], built)
+          in
+          match (handle, built) with
+          | ( V_constr { constructor = { module_name = "Agent"; name = "Handle" }; arguments = [ V_number number; V_record rights ] },
+              V_task (Tool tool) ) ->
+              Value.labelled (held @ called @ carried)
+                (V_task
+                   (Held
+                      {
+                        handle = Float.to_int number;
+                        presented =
+                          List.filter_map
+                            (fun (label, token) ->
+                              Option.bind (Kernel.Right.of_name label) (fun right ->
+                                  match token with
+                                  | Value.V_constr { constructor = { module_name = "Agent"; name }; arguments = [] }
+                                    when String.equal name (String.capitalize_ascii label) ->
+                                      Some right
+                                  | _ -> None))
+                            rights;
+                        tool;
+                      }))
+          | _ -> stuck "through: a call that is not a tool on a handle")
       | Some Task_batch, [ tasks ] -> (
           let listed, tasks = peeled tasks in
           match tasks with

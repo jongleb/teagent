@@ -330,7 +330,10 @@ rather than finding less, and a commit writes nothing and says to try again late
 file changed. A contained shell does not see a served root, as it sees no root. Each `Os.serving` makes a new
 root, and `Os.within` takes a child's served root as its parent's only when it is the same one: a
 host that builds the OSes of a parent and a child apart makes the root once with
-`Tools.served ~name answer` and mounts it in each with `Os.rooting root os` (R-T179). A property test
+`Tools.served ~name answer` and mounts it in each with `Os.rooting root os` (R-T179). A root's name is
+its path, so it may be the name the person knows, such as `build-box` (a lowercase letter, then
+letters, digits, `-`, `_` or `.`); the handle on it has a name of its own that a program can use,
+such as `buildBox` (R-T182). A property test
 checks that a served root reads, writes, removes and greps like the folder its program keeps; a
 second test checks a remote server: one `Search` per grep, `Stat` and `Write` alone on commit, and
 the offline answers.

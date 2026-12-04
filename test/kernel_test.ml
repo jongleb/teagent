@@ -2877,6 +2877,27 @@ let () =
           with
           | Ok _, Error _, Error twice, Error _ when holds "two roots are called scratch" twice -> ()
           | _ -> failwith "a root built once did not mount in two OSes as the same root" );
+      ( "a mount keeps the path the person knows while its handle has a name a program can use",
+        fun () ->
+          let answer = function
+            | Scheme.Read "a.txt" -> Lwt.return (Scheme.Contents { text = "box"; version = None })
+            | request -> Lwt.return (Scheme.Missing (match request with Read path | List path | Remove path | Stat path -> path | Write { path; _ } -> path | Search { glob; _ } -> glob))
+          in
+          let os, path = Result.get_ok (Os.serving "build-box" answer (Os.granted (fresh ()) ~net:[])) in
+          let finished = function
+            | Ok (Ok (Run.Finished result, _)) -> Some result
+            | Ok (Ok _ | Error _) | Error _ -> None
+          in
+          match
+            ( (path :> string),
+              Result.map
+                (fun os -> (finished (ran os (program "String" "readIn buildBox \"a.txt\"")), finished (ran os (program "String" "read \"/build-box/a.txt\""))))
+                (Os.granting [ ("buildBox", handle (Under path) [ Read ]) ] os),
+              Os.granting [ ("build-box", handle (Under path) [ Read ]) ] os,
+              Tools.served ~name:"-box" answer )
+          with
+          | "/build-box", Ok (Some (Ok (V_string "box")), Some (Error _)), Error _, Error _ -> ()
+          | _ -> failwith "build-box: the path, the handle or the ambient refusal is wrong" );
       ( "a remote mount searches once, commits by version without reading back, and says when it is offline",
         fun () ->
           let files = Hashtbl.create 8 and versions = Hashtbl.create 8 and clock = ref 0 in

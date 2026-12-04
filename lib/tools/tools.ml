@@ -7,7 +7,7 @@ let place written =
   | "" :: name :: _
     when String.length name > 0
          && (match name.[0] with 'a' .. 'z' -> true | _ -> false)
-         && String.for_all (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true | _ -> false) name ->
+         && String.for_all (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' | '.' -> true | _ -> false) name ->
       `Root name
   | _ -> `Project
 
@@ -118,7 +118,7 @@ let directories workspace =
 
 let named name =
   match place ("/" ^ name) with
-  | `Project -> Error (name ^ " is not a name for a root: write it as lowerCamelCase")
+  | `Project -> Error (name ^ " is not a name for a root: start it with a lowercase letter, then letters, digits, -, _ or .")
   | `Root _ -> Ok name
 
 let unbound workspace name =

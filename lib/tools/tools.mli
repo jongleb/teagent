@@ -97,7 +97,13 @@ val grep : t -> pattern:string -> glob:string -> (found list, [> `Tools of error
 val search : pattern:string -> glob:string -> path:string -> string -> found list
 val shell : t -> string -> ran Lwt.t
 
-val contained : t -> change list -> string -> (ran * change list) Lwt.t
+(** A file a contained command wrote that was not staged, and why. *)
+type unkept =
+  | Dotted of string  (** Its name starts with a dot, so it is not part of the project. *)
+  | Ignored of string  (** Git ignores it, as it does build output. *)
+
+val contained : t -> change list -> string -> (ran * change list * unkept list) Lwt.t
+val noted : unkept list -> string list
 
 val commit : t -> change list -> (unit, [> `Tools of error ]) result Lwt.t
 val redacted : string -> string

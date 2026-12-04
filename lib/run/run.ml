@@ -4,6 +4,7 @@ type step = {
   tool : Value.tool;
   result : (Value.t, Value.t) result;
   staged : Tools.change list;
+  unkept : Tools.unkept list;
   after : Handler.Overlay.t;
 }
 type t = {
@@ -90,7 +91,14 @@ let run t ~fuel ~space ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
               (match outcome with
               | Handler.Performed (result, after) ->
                   performed :=
-                    { tool; result; staged = Handler.Overlay.since overlay after; after } :: !performed
+                    {
+                      tool;
+                      result;
+                      staged = Handler.Overlay.since overlay after;
+                      unkept = Handler.Overlay.unkept overlay after;
+                      after;
+                    }
+                    :: !performed
               | Handler.Blocked | Handler.Exhausted -> ());
               Lwt.return outcome);
     }

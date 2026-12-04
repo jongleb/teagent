@@ -622,7 +622,7 @@ let () =
            Tools.limited { mounts = []; reads = Anywhere; net = []; seconds = 2; apis = [] } (Tools.at workspace)
          in
          let started_at = Unix.gettimeofday () in
-         let contained, _ =
+         let contained, _, _ =
            Lwt_main.run
              (Tools.contained quick [] "ulimit -t; ulimit -f; ulimit -u 2>/dev/null || ulimit -p; sleep 20; echo late")
          in
@@ -722,7 +722,7 @@ let () =
          Sys.mkdir (Filename.concat workspace "gone") 0o755;
          Out_channel.with_open_text (Filename.concat workspace "gone/only.txt") (fun channel ->
              Out_channel.output_string channel "bye\n");
-         let ran, written =
+         let ran, written, _ =
            Lwt_main.run
              (Tools.contained (Tools.at workspace) []
                 "python3 -c 'import mod' && pwd && printf 'x = 1\\n' > mod.py && rm gone/only.txt")
@@ -745,21 +745,31 @@ let () =
            (fun (path, text) -> Out_channel.with_open_text (Filename.concat workspace path) (fun channel -> Out_channel.output_string channel text))
            [ (".gitignore", "*.exe\nbuild/\n"); ("old.exe", "old\n"); ("kept.exe", "kept\n") ];
          let made = Sys.command (Printf.sprintf "cd %s && git init -q && git add -f kept.exe" (Filename.quote workspace)) in
-         let ran, written =
+         let ran, written, unkept =
            Lwt_main.run
              (Tools.contained (Tools.at workspace) []
-                "printf a > cli.exe && mkdir build && printf b > build/out && printf c > src.ml && printf d > kept.exe && rm old.exe")
+                "printf a > cli.exe && mkdir build && printf b > build/out && printf c > src.ml && printf d > kept.exe && rm old.exe && printf e > .cache && echo done")
          in
-         match (made, List.sort compare (List.map (fun (change : Tools.change) -> (change.path :> string)) written)) with
-         | 0, [ "kept.exe"; "src.ml" ] when Str.string_match (Str.regexp ".*git ignores them: build/out, cli.exe, old.exe") (String.concat " " (String.split_on_char (Char.chr 10) ran.out)) 0 -> None
-         | _, paths -> Some ("harvest: files git ignores were staged, or tracked ones dropped: [" ^ String.concat ", " paths ^ "] " ^ ran.out));
+         match (made, List.sort compare (List.map (fun (change : Tools.change) -> (change.path :> string)) written), ran.out, Tools.noted unkept) with
+         | ( 0,
+             [ "kept.exe"; "src.ml" ],
+             "done\n",
+             [
+               "Not kept, because names starting with a dot are not part of the project: .cache";
+               "Not kept, because git ignores them: build/out, cli.exe, old.exe";
+             ] ) ->
+             None
+         | _, paths, out, notes ->
+             Some
+               ("harvest: files git ignores were staged, tracked ones dropped, or the notes went into the output: ["
+              ^ String.concat ", " paths ^ "] " ^ String.escaped out ^ " / " ^ String.concat " / " notes));
         (match Sys.file_exists "/usr/bin/sandbox-exec" with
          | false -> None
          | true ->
              let workspace = fresh () in
              let probe = Printf.sprintf "teagent-probe-%d.txt" (Unix.getpid ()) in
              let left = Printf.sprintf "/private/tmp/diff.teagent%d" (Unix.getpid ()) in
-             let ran, _ =
+             let ran, _, _ =
                Lwt_main.run
                  (Tools.contained (Tools.at workspace) []
                     (Printf.sprintf "printf a | diff - /etc/hosts >/dev/null; echo \"diff $?\"; printf x > %s; echo x > /tmp/%s" left probe))

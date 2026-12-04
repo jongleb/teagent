@@ -256,6 +256,15 @@ let located workspace access (path : Path.t) =
 
 type found = { path : string; line : int; text : string }
 type ran = { out : string; code : int }
+type unkept = Dotted of string | Ignored of string
+
+let noted unkept =
+  List.filter_map
+    (fun (why, paths) -> match paths with [] -> None | _ :: _ -> Some ("Not kept, because " ^ why ^ ": " ^ String.concat ", " paths))
+    [
+      ("names starting with a dot are not part of the project", List.filter_map (function Dotted path -> Some path | Ignored _ -> None) unkept);
+      ("git ignores them", List.filter_map (function Ignored path -> Some path | Dotted _ -> None) unkept);
+    ]
 type change = { path : Path.t; before : string option; after : string option }
 
 let failed path = function
@@ -780,7 +789,7 @@ let () =
   | _ -> ()
 
 let contained workspace staged command =
-  let refused out = Lwt.return ({ out; code = 126 }, []) in
+  let refused out = Lwt.return ({ out; code = 126 }, [], []) in
   let rec removed path =
     let* stats = Lwt_unix.lstat path in
     match stats.st_kind with
@@ -1322,19 +1331,11 @@ let contained workspace staged command =
                                        refused);
                             }
                   in
-                  let* done_ =
+                  let* dropped =
                     let+ appeared = dotted "" in
-                    match List.filter (fun path -> not (List.mem path hidden)) appeared with
-                    | [] -> done_
-                    | dropped ->
-                        {
-                          done_ with
-                          out =
-                            done_.out
-                            ^ "\nteagent: not kept, because names starting with a dot are not part \
-                               of the project: "
-                            ^ String.concat ", " dropped ^ "\n";
-                        }
+                    List.filter_map
+                      (fun path -> match List.mem path hidden with true -> None | false -> Some (Dotted path))
+                      appeared
                   in
                   let* touched = walked clone "" in
                   let* written =
@@ -1388,16 +1389,9 @@ let contained workspace staged command =
                             List.filter (fun path -> path <> "") (String.split_on_char '\000' listed))
                           (fun _ -> Lwt.return [])
                   in
-                  (match ignored with
-                  | [] -> (done_, changed)
-                  | _ :: _ ->
-                      ( {
-                          done_ with
-                          out =
-                            done_.out ^ "\nteagent: not kept, because git ignores them: "
-                            ^ String.concat ", " ignored ^ "\n";
-                        },
-                        List.filter (fun (change : change) -> not (List.mem (change.path :> string) ignored)) changed ))
+                  ( done_,
+                    List.filter (fun (change : change) -> not (List.mem (change.path :> string) ignored)) changed,
+                    dropped @ List.map (fun path -> Ignored path) ignored )
               | code ->
                   refused
                     (Printf.sprintf "Could not clone the workspace %s (cp exited with %d)%s"

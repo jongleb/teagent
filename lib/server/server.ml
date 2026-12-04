@@ -184,6 +184,7 @@ module Model = struct
                                | Error (`Llm (Refusal problem)) -> Error (V_record [ ("refusal", V_string problem) ])
                                | Error (`Llm (Unreadable problem)) -> Error (V_record [ ("unreadable", V_string problem) ]));
                              staged = [];
+                             unkept = [];
                            })
                     in
                     result

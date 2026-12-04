@@ -11,9 +11,16 @@ module Overlay = struct
   }
 
   (** The running process's frame over the frames of the processes that spawned it, nearest first. *)
-  type t = { frame : frame; parents : frame list }
+  type t = {
+    frame : frame;
+    parents : frame list;
+    unkept : Tools.unkept list;  (** What commands wrote and the overlay did not take, newest first. *)
+  }
 
-  let empty = { frame = { staged = Paths.empty; scratch = Paths.empty; mounts = [] }; parents = [] }
+  let empty = { frame = { staged = Paths.empty; scratch = Paths.empty; mounts = [] }; parents = []; unkept = [] }
+
+  let unkept earlier later =
+    List.rev (List.filteri (fun index _ -> index < List.length later.unkept - List.length earlier.unkept) later.unkept)
   let staged frame = List.map snd (Paths.bindings frame.staged)
   let changes overlay = staged (List.fold_left (fun _ parent -> parent) overlay.frame overlay.parents)
 
@@ -55,11 +62,12 @@ module Overlay = struct
     match tool with
     | Enter mounts ->
         {
+          overlay with
           frame = { overlay.frame with mounts = overlay.frame.mounts @ mounts };
           parents = overlay.frame :: overlay.parents;
         }
     | Leave -> (
-        match overlay.parents with [] -> overlay | parent :: parents -> { frame = parent; parents })
+        match overlay.parents with [] -> overlay | parent :: parents -> { overlay with frame = parent; parents })
     | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ ->
         added overlay changes
 
@@ -520,7 +528,7 @@ let staged workspace shell =
         | Open, _ :: _, [] -> Lwt.return Blocked
         | Contained, _, _ ->
             Lwt.map
-              (fun (done_, written) ->
+              (fun (done_, written, unkept) ->
                 Performed
                   ( Ok (ran done_),
                     List.fold_left
@@ -530,7 +538,8 @@ let staged workspace shell =
                              ~some:(fun (earlier : Tools.change) -> earlier.before)
                              (Overlay.found overlay (change.path :> string)))
                           change.after)
-                      overlay written ))
+                      { overlay with unkept = List.rev_append unkept overlay.unkept }
+                      written ))
               (Tools.contained (within overlay) (unhidden overlay) command))
   in
   { perform }

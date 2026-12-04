@@ -95,7 +95,7 @@ let driven job (world : Driver.world) ?author ~skipped ~on ~cancelled task =
   in
   let observed (event : Driver.event) =
     match event with
-    | Performed { tool; result; staged } -> (
+    | Performed { tool; result; staged; _ } -> (
         let read =
           match (tool, result) with
           | Read path, Ok _ -> [ path ]

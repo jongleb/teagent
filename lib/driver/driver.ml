@@ -9,6 +9,7 @@ type event =
       tool : Value.tool;
       result : (Value.t, Value.t) result;
       staged : Tools.change list;
+      unkept : Tools.unkept list;
     }
   | Deferred of Value.tool
   | Exhausted of Value.tool
@@ -81,7 +82,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
   in
   let steps =
     queued (function
-      | Performed { tool; result; staged } -> Some (tool, `Performed (result, staged))
+      | Performed { tool; result; staged; _ } -> Some (tool, `Performed (result, staged))
       | Deferred tool -> Some (tool, `Deferred)
       | Exhausted tool -> Some (tool, `Exhausted)
       | _ -> None)
@@ -131,7 +132,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
        ]
       @ List.map (fun example -> "An example program:\n\n```elm\n" ^ example ^ "```") Examples.all))
   in
-  let performed = ref [] in
+  let performed = ref [] and unkept = ref [] in
   let watched =
     Handler.booted ~untrusted:(Os.untrusted world.os) (Os.view world.os).boot ~class_of:(Os.class_of world.os)
       ~rules:(fun tool sources -> Os.decided world.os !performed tool sources)
@@ -166,7 +167,9 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                   (match step with
                   | Handler.Performed (result, after) ->
                       performed := tool :: !performed;
-                      Performed { tool; result; staged = Handler.Overlay.since overlay after }
+                      let left = Handler.Overlay.unkept overlay after in
+                      unkept := !unkept @ left;
+                      Performed { tool; result; staged = Handler.Overlay.since overlay after; unkept = left }
                   | Handler.Blocked -> Deferred tool
                   | Handler.Exhausted -> Exhausted tool)
               in
@@ -300,6 +303,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
       | `Conflicted reason -> Ok (history, "The changes could not be applied: " ^ reason, [])
     in
     let rec ran history run =
+      unkept := [];
       let* went =
         Run.run run ~fuel ~space:(Os.view !os).space ~seen:(List.concat_map Value.sources !performed) watched ~settle:(fun overlay -> Lwt.map (Result.map ignore) (settled overlay))
       in
@@ -321,11 +325,11 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                  ~ok:(fun withheld ->
                    Ok
                      ( history,
-                       (match withheld with
-                       | [] -> "main finished with:\n" ^ text
+                       String.concat "\n\n" (("main finished with:\n" ^ text) :: Tools.noted !unkept)
+                       ^ (match withheld with
+                       | [] -> ""
                        | _ :: _ ->
-                           "main finished with:\n" ^ text
-                           ^ "\n\nNot written, because other programs run them outside the \
+                           "\n\nNot written, because other programs run them outside the \
                               sandbox and the person did not allow it: "
                            ^ String.concat ", "
                                (List.map (fun (path : Tools.Path.t) -> (path :> string)) withheld)),
@@ -640,7 +644,7 @@ let event_to_json event : Yojson.Safe.t =
   | Committed (Error reason) -> text "committed" reason
   | Deferred tool -> `Assoc [ ("deferred", Value.tool_to_json tool) ]
   | Exhausted tool -> `Assoc [ ("exhausted", Value.tool_to_json tool) ]
-  | Performed { tool; result; staged } ->
+  | Performed { tool; result; staged; _ } ->
       `Assoc
         [
           ( "performed",
@@ -720,7 +724,7 @@ let event_of_json (json : Yojson.Safe.t) =
             | other -> Error ("not a recorded result: " ^ Yojson.Safe.to_string other))
             (fun result ->
               Result.map
-                (fun staged -> Performed { tool; result; staged })
+                (fun staged -> Performed { tool; result; staged; unkept = [] })
                 (List.fold_right
                    (fun change collected ->
                      Result.bind collected (fun rest ->

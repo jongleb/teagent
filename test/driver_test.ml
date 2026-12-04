@@ -423,6 +423,48 @@ let () =
              2 ) ->
              None
          | _ -> Some ("fetch: a program reached a host outside its list, or missed one on it: " ^ String.concat "; " !requests));
+        (let workspace = fresh () in
+         let replies =
+           ref
+             [
+               fenced
+                 "module Main exposing (main)\n\n\
+                  import Agent exposing (..)\n\n\n\
+                  main : Task Never String\n\
+                  main =\n\
+                 \    shell \"printf x > .scratch && echo ok\" |> map .out\n";
+               "Ran it.";
+             ]
+         in
+         let _, events =
+           collected
+             {
+               ask =
+                 (fun ~system:_ _ ->
+                   match !replies with
+                   | reply :: rest ->
+                       replies := rest;
+                       Lwt.return (Ok { Llm.text = reply; usage = Llm.unused })
+                   | [] -> Lwt.return (Error (`Llm (Llm.Transport "no more replies"))));
+               approve = (fun _ -> Lwt.return Driver.Apply);
+               handler = Handler.staged (Tools.at workspace) Handler.Contained;
+               commit = Tools.commit (Tools.at workspace);
+               keep = Tools.keep (Tools.at workspace);
+               os = Os.granted "/project" ~net:[];
+               person = (fun _ -> Lwt.return Device.Declines);
+               recorded = [];
+             }
+         in
+         match
+           ( List.find_map (function Driver.Performed { result = Ok (V_record fields); unkept; _ } -> Some (List.assoc_opt "out" fields, unkept) | _ -> None) events,
+             List.find_map (function Driver.Ran text -> Some text | _ -> None) events )
+         with
+         | Some (Some (V_string "ok\n"), [ Tools.Dotted ".scratch" ]), Some ran
+           when String.equal ran
+                  "main finished with:\n\"ok\\n\"\n\nNot kept, because names starting with a dot are not part of the project: .scratch" ->
+             None
+         | _, ran ->
+             Some ("notes: a note about unkept files went into out, or not into the report: " ^ Option.value ~default:"no report" ran));
         (match (fetching ~net:[ "127.0.0.1" ], fetching ~net:[]) with
         | ( ( report,
               ([ Wrote _; Performed { tool = Call { name = "fetch.get"; _ }; _ }; Ran fetched; Answered _ ]
@@ -455,7 +497,7 @@ let () =
               Wrote _;
               Refused _;
               Wrote _;
-              Performed { tool = Edit _; result = Ok V_unit; staged = [ _ ] };
+              Performed { tool = Edit _; result = Ok V_unit; staged = [ _ ]; _ };
               Deferred (Shell "cat lib/a.ml");
               Staged diff;
               Decided Apply;

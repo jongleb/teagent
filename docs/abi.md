@@ -74,7 +74,11 @@ editIn : Handle Fs { r | write : Write } -> { path : String, old : String, new :
 grepIn : Handle Fs { r | read : Read } -> { pattern : String, glob : String } -> Task IoErr (List Match)
 shellIn : Handle Shell { r | exec : Exec } -> String -> Task IoErr { out : String, code : Int }
 Model.judge : Handle Server { r | call : Call } -> String -> List String -> Task ModelErr String
-                            -- in place of the plain one, when the OS grants a model handle
+Person.ask : Handle Server { r | call : Call } -> String -> List String -> Task PersonErr String
+Fetch.get : Handle Server { r | call : Call } -> String -> Task FetchErr Response
+Fetch.post : Handle Server { r | call : Call } -> String -> String -> Task FetchErr Response
+                            -- each in place of the plain one, when the OS grants a handle on
+                            -- the model, person or fetch server
 duplicate : (r -> s) -> Handle o r -> Task IoErr (Handle o s)
 channel : Task IoErr ( Handle (End p) { receive : Receive, send : Send }, Handle (End p) { receive : Receive, send : Send } )
 send : Handle (End p) { r | send : Send } -> p -> Task IoErr ()

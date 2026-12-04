@@ -5,6 +5,8 @@ type t =
   | Model  (** [Model.judge]: the model teagent runs with picks one of the answers a program gives. *)
   | Held_model  (** [Model.judge] through a handle on the model server. *)
   | Person  (** [Person.ask]: the person picks one of the answers a program gives. *)
+  | Held_person  (** [Person.ask] through a handle on the person server. *)
+  | Held_fetch  (** [Fetch.get] and [Fetch.post] through a handle on the fetch server. *)
   | Catalog  (** [Catalog.search]: finds the calls of the APIs by words, with their types. *)
   | Api of Api.t  (** A module of typed calls to an HTTP API the person described. *)
   | Hosted of hosted  (** A module the host wrote, whose calls the host answers. *)

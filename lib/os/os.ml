@@ -364,11 +364,16 @@ let table os =
             | Run | Fetch | Model | Person -> None)
           missing)
   |> Lang.Calls.unplugged (List.filter_map device missing)
-  |> Option.fold ~none:Fun.id
-       ~some:(fun _ calls -> Lang.Calls.plugging [ Device.Held_model ] (Lang.Calls.unplugged [ Device.Model ] calls))
-       (List.find_opt
-          (fun (_, (handle : Kernel.Handle.t)) -> handle.reaches = Server "model")
-          os.allows.handles)
+  |> List.fold_right
+       (fun (_, (handle : Kernel.Handle.t)) calls ->
+         Option.fold ~none:calls
+           ~some:(fun (plain, held) -> Lang.Calls.plugging [ held ] (Lang.Calls.unplugged [ plain ] calls))
+           (match handle.reaches with
+           | Server "model" -> Some (Device.Model, Device.Held_model)
+           | Server "person" -> Some (Device.Person, Device.Held_person)
+           | Server "fetch" -> Some (Device.Fetch, Device.Held_fetch)
+           | Project | Under _ | Shell | Server _ | End _ -> None))
+       os.allows.handles
   |> Lang.Calls.plugging
        (match os.allows.apis with
        | [] -> []
@@ -387,15 +392,17 @@ let ambient os =
         | Read | Grep -> [ Kernel.Right.Read ]
         | Write | Edit -> [ Write ]
         | Bash -> [ Exec ]
-        | Model -> [ Call ]
-        | Run | Fetch | Person -> [])
+        | Run | Fetch | Model | Person -> [])
       os.allows.offers
   in
-  [
-    Kernel.Handle.granted Project rights;
-    Kernel.Handle.granted Shell rights;
-    Kernel.Handle.granted (Server "model") rights;
-  ]
+  [ Kernel.Handle.granted Project rights; Kernel.Handle.granted Shell rights ]
+  @ List.filter_map
+      (function
+        | Model -> Some (Kernel.Handle.granted (Server "model") [ Call ])
+        | Person -> Some (Kernel.Handle.granted (Server "person") [ Call ])
+        | Fetch -> Some (Kernel.Handle.granted (Server "fetch") [ Call ])
+        | Read | Grep | Write | Edit | Bash | Run -> None)
+      os.allows.offers
   @ List.map (fun root -> Kernel.Handle.granted (Under (Tools.Root.path root)) [ Read; Write ]) os.roots
 
 let granting handles os =
@@ -675,6 +682,8 @@ let imaged version os =
                              (fun (_, (handle : Kernel.Handle.t)) ->
                                match handle.reaches with
                                | Server "model" -> Some Device.Held_model
+                               | Server "person" -> Some Device.Held_person
+                               | Server "fetch" -> Some Device.Held_fetch
                                | Project | Under _ | Shell | Server _ | End _ -> None)
                              os.allows.handles))) );
                ("skills", texts (List.sort String.compare (List.map Lang.Skill.source (os.skills @ os.saved))));
@@ -724,6 +733,14 @@ let replays ~abi:logged ~image:recorded os =
              match handle.reaches with Server _ -> true | Project | Under _ | Shell | End _ -> false)
            handles ->
       Error "the log speaks ABI 4, which has no server handles, and this OS grants one"
+  | 5, handles, _
+    when List.exists
+           (fun (_, (handle : Kernel.Handle.t)) ->
+             match handle.reaches with
+             | Server "model" | Project | Under _ | Shell | End _ -> false
+             | Server _ -> true)
+           handles ->
+      Error "the log speaks ABI 5, whose only server handle is the model's, and this OS grants another"
   | (4 | 5), handles, _
     when List.exists
            (fun (_, (handle : Kernel.Handle.t)) ->

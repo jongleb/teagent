@@ -1,4 +1,4 @@
-type t = Fetch | Model | Held_model | Person | Catalog | Api of Api.t | Hosted of hosted
+type t = Fetch | Model | Held_model | Person | Held_person | Held_fetch | Catalog | Api of Api.t | Hosted of hosted
 and hosted = { name : string; source : string; calls : (string * Value.class_) list }
 type consent = Agrees | Declines
 
@@ -7,6 +7,8 @@ let source = function
   | Fetch -> Fetch_elm.source
   | Model -> Model_elm.source
   | Held_model -> Held_model_elm.source
+  | Held_person -> Held_person_elm.source
+  | Held_fetch -> Held_fetch_elm.source
   | Person -> Person_elm.source
   | Catalog -> Catalog_elm.source
   | Api api -> Api.source api
@@ -19,7 +21,7 @@ let declared devices name =
   List.find_map
     (function
       | Hosted hosted -> List.assoc_opt name hosted.calls
-      | Fetch | Model | Held_model | Person | Catalog | Api _ -> None)
+      | Fetch | Model | Held_model | Person | Held_person | Held_fetch | Catalog | Api _ -> None)
     devices
 
 let class_of devices ~name argument =

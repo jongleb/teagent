@@ -53,6 +53,28 @@
     (cat HeldModel.elm)
     (echo "|elm}\n")))))
 
+(rule
+ (target held_person_elm.ml)
+ (deps HeldPerson.elm)
+ (action
+  (with-stdout-to
+   held_person_elm.ml
+   (progn
+    (echo "let source = {elm|")
+    (cat HeldPerson.elm)
+    (echo "|elm}\n")))))
+
+(rule
+ (target held_fetch_elm.ml)
+ (deps HeldFetch.elm)
+ (action
+  (with-stdout-to
+   held_fetch_elm.ml
+   (progn
+    (echo "let source = {elm|")
+    (cat HeldFetch.elm)
+    (echo "|elm}\n")))))
+
 (library
  (name device)
  (public_name teagent.device)

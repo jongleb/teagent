@@ -228,7 +228,7 @@ logged under version 2, must replay exactly under every build of it.
 Added 2026-12-02. TeaIDE wants teagent to be its kernel (`~/Home/teaide/docs/kernel.md`): every
 effect in TeaIDE goes through teagent, whoever causes it. That turns the OS value into a
 capability system, the way seL4 and Zircon are built. Five pieces are built: handles (R-T163),
-jobs (R-T164), roots outside the project (R-T168), the model as a server (R-T166, first part)
+jobs (R-T164), roots outside the project (R-T168), the model, the person and fetch as servers (R-T166)
 and channels (R-T165).
 
 ### Handles
@@ -270,8 +270,8 @@ An OS without handles builds the same `Agent` module, the same image under ABI 2
 results as before. `test/legacy.golden` holds what the build before handles gave for 300 random
 call-list OSes and programs, and the kernel test checks every one of them.
 
-Drivers (`Fetch`, `Model`, `Person`, the APIs) are still ambient: an OS offers them or not. They
-become handles with R-T166.
+The drivers `Model`, `Person` and `Fetch` are servers behind handles (R-T166, below); the APIs
+and the modules hosts write are still ambient: an OS offers them or not.
 
 ### Roots
 
@@ -336,6 +336,7 @@ is what TeaIDE's Stop and budgets become (holes D55 and D56).
 | The process's table, channel ends, the messages waiting at them | `lib/kernel` (`Process`, `End`, `Channels`) | 95 |
 | `channel`, `send`, `receive`, `duplicate` as calls; the channel layer | `lib/interp`, `Handler` | 36 and 125 |
 | Ends granted by the host, the image of version 6 | `lib/os` | 36 |
+| `Person` and `Fetch` behind handles: their modules, ambient handles, plugging | `lib/device`, `lib/os` | 36 and 25 |
 
 The per-call path that is new is about 120 lines: the table lookup, the handler's check, and the
 check of plain calls against roots, which lets every path through when the OS binds none. The
@@ -343,7 +344,7 @@ rest runs when an OS or a job is made. A call through a handle costs 0.03 µs mo
 call at the median, through a handle on a root too (`bench/kernel_bench.exe`), against a target
 of 50 µs.
 
-### The model as a server (R-T166, first part)
+### Servers: the model, the person and fetch (R-T166)
 
 The model is the first server the host implements. `Server.Model.served ~longest turn` wraps
 the host's own call (TeaIDE's `Model.turn`; `Server.Model.of_llm` wraps teagent's client), which
@@ -376,6 +377,12 @@ is logged as `killed`. Under a replayed journal the turn takes its answer from t
 not call the model, and the job ends where the log says it was killed. So the host's planner and
 critic replay like a session (Q2), and a property test checks that a replayed job gives the same
 answers and the same tokens left with the model never called.
+
+The person and the network are servers the same way. `("person", granted (Server "person") [
+Call ])` makes `Person.ask person question answers`, and `("fetch", granted (Server "fetch") [
+Call ])` makes `Fetch.get fetch url` and `Fetch.post fetch url body`; each derives from an OS that
+offers `Person` or `Fetch`, and the hosts `Fetch` reaches are still those of `--net`. A handle
+reaches only its own server's calls, so a `person` handle presented for `fetch.get` is refused.
 
 Programs reach the model through a handle when the OS grants one: `("model", granted (Server
 "model") [ Call ])`. Then `Model.judge model question answers` takes the handle first, and the
@@ -421,11 +428,11 @@ is these calls and the `end` handles of the image.
 - **Ports, after channels.** There is no seL4 revocation tree: a handle goes away by `close`
   (not built) or by killing its job. Killing a child from a program comes with ports, through a
   handle on an object `Process` with the right `kill`.
-- **R-T166, servers the host writes.** Begun with the model (below). `Device.Hosted` already
-  pairs an OCaml handler with an Elm module; it goes behind an object `Server name` with the
-  right `call` the way the model did: the module's functions take `Handle Server { r | call :
-  Call }` and go through `through` like `readIn`. `Person` and `Fetch` are next, then the APIs;
-  after them `Os.only [ Run ]` leaves no ambient authority at all.
+- **R-T166, servers the host writes.** The model, the person and fetch are built (above).
+  `Device.Hosted` already pairs an OCaml handler with an Elm module; it goes behind an object
+  `Server name` with the right `call` the same way: the module's functions take `Handle Server {
+  r | call : Call }` and go through `through` like `readIn`. The APIs are next; after them
+  `Os.only [ Run ]` leaves no ambient authority at all.
 - **R-T167, donated quotas.** A server answers a request in a child job of the caller's job, made
   with `Job.child` and the amount donated as its quota. Its steps, tokens and commands then count
   against the caller by construction, since a charge always goes up the tree. Decided 2026-12-02:

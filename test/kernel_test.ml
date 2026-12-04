@@ -483,6 +483,58 @@ let () =
            when holds "call" dropped && Job.left job Tokens = 100_000 - 42 ->
              None
          | _ -> Some "model: Model.judge through a handle did not run, charge its job, or need its right");
+        (let root = fresh () in
+         let sealed =
+           Result.get_ok
+             (Result.map (Os.only [ Os.Run ])
+                (Os.granting [ ("person", handle (Server "person") [ Call ]); ("fetch", handle (Server "fetch") [ Call ]) ]
+                   (Os.granted root ~net:[ "example.com" ])))
+         in
+         let served result body =
+           "module Main exposing (main)\n\nimport Agent exposing (..)\nimport Person\nimport Fetch\n\n\nmain : Task "
+           ^ result ^ "\nmain =\n    " ^ body ^ "\n"
+         in
+         let ran source =
+           Result.map
+             (fun run ->
+               Lwt_main.run
+                 (Run.run run ~fuel:Run.unmetered ~seen:[]
+                    (Handler.asking
+                       (fun ~question:_ answers -> Lwt.return (List.nth_opt answers 1))
+                       (Handler.staged (Os.workspace sealed) Handler.Open))
+                    ~settle:(fun _ -> Lwt.return (Ok ()))))
+             (Run.compiled (Os.table sealed) source)
+         in
+         let crossed =
+           fst
+             (Lwt_main.run
+                (Handler.interpret
+                   (Kernel.Process.of_table (Lang.Calls.handles (Os.table sealed)))
+                   (Handler.staged (Os.workspace sealed) Handler.Open)
+                   (Interp.load ~budget:(Total 1000) [])
+                   Handler.Overlay.empty
+                   (Held { handle = 1; presented = [ Call ]; asked = Acting (Call { name = "fetch.get"; argument = V_string "https://example.com/" }) })))
+         in
+         match
+           ( ran (served "Person.PersonErr String" "Person.ask person \"Which?\" [ \"left\", \"right\" ]"),
+             Run.compiled (Os.table sealed) (served "Person.PersonErr String" "Person.ask \"Which?\" [ \"left\" ]"),
+             Run.compiled (Os.table sealed)
+               (served "Person.PersonErr String" "duplicate (\\_ -> {}) person |> andThen (\\p -> Person.ask p \"Which?\" [ \"left\" ])"),
+             ran (served "Fetch.FetchErr Int" "Fetch.get fetch \"https://elsewhere.org/\" |> map .status"),
+             Run.compiled (Os.table sealed) (served "Fetch.FetchErr Int" "Fetch.get \"https://example.com/\" |> map .status"),
+             Os.granting [ ("fetch", handle (Server "fetch") [ Call ]) ] (Os.only [ Os.Read ] (Os.granted root ~net:[])),
+             crossed )
+         with
+         | ( Ok (Ok (Finished (Ok (V_string "right")), _)),
+             Error _,
+             Error dropped,
+             Ok (Ok (Finished (Error (`Failed (V_constr { constructor = { name = "NotGranted"; _ }; _ }))), _)),
+             Error _,
+             Error _,
+             Finished result )
+           when holds "call" dropped && denied result ->
+             None
+         | _ -> Some "servers: Person.ask or Fetch.get through a handle did not run, or was not the only way in");
         (match In_channel.with_open_text "sessions/abi3.jsonl" In_channel.input_lines with
         | header :: lines -> (
             let os =

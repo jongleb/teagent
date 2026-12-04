@@ -29,6 +29,7 @@ val binding : string -> string -> t -> (t * Tools.Path.t, string) result
 val granting : (string * Kernel.Handle.t) list -> t -> (t, string) result
 val keeping : string list -> t -> t
 val withholding : Tools.withheld list -> t -> t
+val spaced : int -> t -> t
 val untrusting : string list -> t -> t
 val untrusted : t -> string list
 val moved : string -> t -> (t, string) result
@@ -42,6 +43,7 @@ type view = {
   net : string list;
   boot : Handler.Boot.t;  (** The layers around the tools; a narrower OS only lowers the budget. *)
   seconds : int;  (** How long one command may run; a narrower OS only lowers it. *)
+  space : int;  (** The bytes one program may make and hand out, 64 MiB unless the host sets it; a narrower OS only lowers it. *)
   apis : Api.t list;  (** HTTP APIs the person described; programs call them with types. *)
   handles : (string * Kernel.Handle.t) list;  (** Named in the Agent module, numbered from 1 in order. *)
 }

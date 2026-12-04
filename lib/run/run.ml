@@ -73,7 +73,7 @@ type fuel = { left : unit -> int; burnt : int -> unit }
 
 let unmetered = { left = (fun () -> 10_000_000); burnt = ignore }
 
-let run t ~fuel ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
+let run t ~fuel ~space ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
   let performed = ref [] and pending = ref t.recorded in
   let replaying =
     {
@@ -95,7 +95,7 @@ let run t ~fuel ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
               Lwt.return outcome);
     }
   in
-  let program = Interp.load ~budget:(Total (min 10_000_000 (fuel.left ()))) t.modules in
+  let program = Interp.load ~budget:(Total (min 10_000_000 (fuel.left ()))) ~space t.modules in
   let process = Kernel.Process.of_table (Lang.Calls.handles t.calls) in
   let rec stepped task =
     let* outcome, overlay = Handler.interpret process replaying program Handler.Overlay.empty task in

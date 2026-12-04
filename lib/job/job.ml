@@ -10,7 +10,11 @@ module Quota = struct
 end
 
 type counted = Steps | Tokens | Shells
-type ending = Killed of string | Spent of counted | Exhausted of counted | Overtime
+type ending =
+  | Killed of string
+  | Spent of { counted : counted; over : int }
+  | Exhausted of { counted : counted; over : int }
+  | Overtime
 type kind = Owned | Donated
 
 module Journal = struct
@@ -62,7 +66,8 @@ let limit (quota : Quota.t) = function
   | Tokens -> quota.tokens
   | Shells -> quota.shells
 
-let ran_out job counted = match job.kind with Owned -> Spent counted | Donated -> Exhausted counted
+let ran_out job counted ~over =
+  match job.kind with Owned -> Spent { counted; over } | Donated -> Exhausted { counted; over }
 
 let heard job happening =
   List.iter (fun watched -> List.iter (fun watcher -> watcher job.number happening) watched.watchers) (job :: job.above)
@@ -139,7 +144,7 @@ let charge job counted amount =
           let total = used charged counted + amount in
           charged.spent <- (counted, total) :: List.remove_assoc counted charged.spent;
           match total > limit charged.quota counted with
-          | true -> finished charged (ran_out charged counted)
+          | true -> finished charged (ran_out charged counted ~over:(total - limit charged.quota counted))
           | false -> ())
         (List.rev (job :: job.above))
 
@@ -175,8 +180,8 @@ let hold job counted ~least ~most =
       charge job counted amount;
       Ok { job; counted; amount; settlement = Holding }
   | (Sleep | Fail _), _ ->
-      finished job (ran_out job counted);
-      Error (ran_out job counted)
+      finished job (ran_out job counted ~over:0);
+      Error (ran_out job counted ~over:0)
 
 let logged job event =
   heard job (Heard { process = 0; event });
@@ -233,12 +238,14 @@ let spend hold used =
       hold.settlement <- Settled;
       charge hold.job hold.counted (used - hold.amount)
 
-let explained = function
+let explained ending =
+  let past = function 0 -> "" | over -> Printf.sprintf ", %d past its quota" over in
+  match ending with
   | Killed reason -> reason
-  | Spent Steps -> "the job used up its steps"
-  | Spent Tokens -> "the job used up its tokens"
-  | Spent Shells -> "the job used up its shell commands"
-  | Exhausted Steps -> "the donation ran out of steps"
-  | Exhausted Tokens -> "the donation ran out of tokens"
-  | Exhausted Shells -> "the donation ran out of shell commands"
+  | Spent { counted = Steps; over } -> "the job used up its steps" ^ past over
+  | Spent { counted = Tokens; over } -> "the job used up its tokens" ^ past over
+  | Spent { counted = Shells; over } -> "the job used up its shell commands" ^ past over
+  | Exhausted { counted = Steps; over } -> "the donation ran out of steps" ^ past over
+  | Exhausted { counted = Tokens; over } -> "the donation ran out of tokens" ^ past over
+  | Exhausted { counted = Shells; over } -> "the donation ran out of shell commands" ^ past over
   | Overtime -> "the job ran out of time"

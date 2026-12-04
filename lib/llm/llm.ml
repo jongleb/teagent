@@ -89,6 +89,7 @@ let added one other =
   }
 
 let longest = 16000
+let cache_life = function Anthropic _ -> 300. | Openai_compatible _ -> 300.
 
 let answered provider ~limit ~system messages =
   let counted json key =

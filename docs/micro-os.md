@@ -359,7 +359,7 @@ of 50 µs.
 
 ### Servers: the model, the person and fetch (R-T166)
 
-The model is the first server the host implements. `Server.Model.served ~longest turn` wraps
+The model is the first server the host implements. `Server.Model.served ~longest ~cache_life ~clock turn` wraps
 the host's own call (TeaIDE's `Model.turn`; `Server.Model.of_llm` wraps teagent's client), which
 takes the most tokens the reply may write. Every turn through it is held against a job's tokens
 before it starts, cut to fit, raced against the job's end, and charged what it used:
@@ -372,21 +372,25 @@ before it starts, cut to fit, raced against the job's end, and charged what it u
 Holding is the decision for R-T167: a turn holds an estimate of what it reads, plus up to
 `longest` written, as much as the job and every job above it have left, and the host's call gets
 the rest as its limit. A turn that cannot hold its estimate and one more token ends the job with
-`Spent Tokens`: that is the job's own quota running out.
+`Spent { counted = Tokens; over = 0 }`: that is the job's own quota running out.
 
 The estimate is the provider's own count where there is one. The server keeps, for each of the
 last 16 system prompts, the messages of its last turn and what the provider said that turn read
 (input, cached and written). A turn with the same system prompt whose messages start with those
 messages reads that count, a tenth of it when that turn read from or wrote to the provider's
-cache, plus the bytes after them at the server's measured rate; any other turn counts all of it at
+cache less than `cache_life` seconds before this one, plus the bytes after them at the server's
+measured rate; any other turn counts all of it at
 that rate. The rate is the bytes of every prompt the server sent over the tokens the provider
 said they read, plus a tenth, and a token per three bytes before the first reply. A token read
 from the cache is charged a tenth, as the provider prices it. So a conversation's prompt is
 guessed only once, and after that only its new tail: a turn overshoots its tokens by at most the
 error in estimating that tail, a model whose tokens per byte hold steady never overshoots after
-its first turn, and property tests check both over interleaved conversations. A cache miss on a
-prompt the server counted at a tenth overshoots by the rest of it, and the job then ends
-`Spent Tokens` after that turn instead of before. Asking the provider to count before each turn
+its first turn, and property tests check both over interleaved conversations whose caches expire
+between turns. `cache_life` is the provider's: 300 seconds for Anthropic's default cache, an hour
+for its long one. A prompt older than that counts in full, so only a cache miss inside it, which
+the provider does not promise against, overshoots: by the rest of the prompt, and the job then
+ends `Spent { counted = Tokens; over }` after that turn instead of before, `over` saying by how
+much. Asking the provider to count before each turn
 would cost a request per turn and is not done.
 
 Each job has a journal (`Job.Journal`): `unkept`, `kept` with a writer, or `replayed` from the
@@ -422,7 +426,8 @@ own quota runs out, a donation's spending included.
 
 The model server answers in whatever job it is given, so a host donates to a turn by passing a
 donation: `Server.Model.turn model donation` holds its tokens there, and when the turn does not
-fit, it returns `` `Exhausted Tokens `` and the giver is untouched. A property test checks that
+fit, it returns `` `Exhausted Tokens `` and the giver is untouched (the donation ends
+`Exhausted { counted = Tokens; over = 0 }`). A property test checks that
 a donation charges its giver exactly, is never larger than it was given, and that running out of
 it ends only itself; another checks a model turn that does not fit its donation.
 
@@ -501,7 +506,10 @@ the bytes it may make by `++` and `Json.Encode.encode` in the same span as its s
 for `Each`, the whole run for `Total`), and the most any value it hands out may take, measured
 with every shared part counted where it appears. A view (`Live.drawn`), a tool's argument and a
 task's result larger than that end the run with `Too_large`, and the reason names what grew. A
-value within its space takes at most six times it as wire JSON, whatever it shares.
+value within its space takes at most six times it as wire JSON, whatever it shares. An agent's
+programs get the space of their OS (`Os.view os`.space, R-T175): 64 MiB unless the host sets it
+with `Os.spaced`; a profile's `"space"` (MiB) and a child OS only lower it. Like the step budget,
+it is not part of the image.
 
 A pack's manifest is a list of `Handler.Ceiling.grant`s: a driver module with `Reads` (its
 `Pure` calls) or `Acts` (all of them), one call by name, `Files` or `Commands`.

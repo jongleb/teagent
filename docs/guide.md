@@ -284,6 +284,7 @@ anything.
 | `reads` | Where a contained command may read, besides the system folders, `~/.gitconfig` and its own copy. Without it, a command may read any file you can, except the ones below. |
 | `net` | Which of the hosts you granted with `--net` commands may reach here. It can drop hosts, never add them. |
 | `seconds` | How long one shell command may run, by the clock and in CPU time per process; 1800 by default. It can only be lowered. |
+| `space` | How many MiB of text, lists and JSON one program may make, and the most any value it hands out may take; 64 by default. A program that goes past it stops, and the model is told what grew too large. It can only be lowered. |
 | `boot` | The layers around the tools, outermost first. `journal` writes each call that reaches it to the session log, and a replay answers there from the log. `policy` asks you before a call that cannot be taken back. `{ "budget": n }` lets n calls through in a run; at the next one the program stops. `journal` and `policy` appear once each, the journal outside the policy, so the log holds every answer you give. The default is `["journal", "policy"]`, with no budget. A budget outside the journal is not logged when it stops a call; one inside the policy does not count the calls you declined. A second profile can only lower a budget. |
 
 Network is the one right a profile cannot give: you grant hosts on the command line, with

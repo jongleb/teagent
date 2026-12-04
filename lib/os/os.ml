@@ -20,6 +20,7 @@ type view = {
   net : string list;
   boot : Handler.Boot.t;
   seconds : int;
+  space : int;
   apis : Api.t list;
   handles : (string * Kernel.Handle.t) list;
 }
@@ -50,6 +51,7 @@ let granted ?(apis = []) root ~net =
         net;
         boot = Handler.Boot.standard;
         seconds = 1800;
+        space = 64 * 1024 * 1024;
         apis;
         handles = [];
       };
@@ -241,7 +243,7 @@ let narrowed json os =
         List.find_opt
           (fun (key, _) ->
             not
-              (List.mem key [ "tools"; "mounts"; "hidden"; "readonly"; "reads"; "net"; "boot"; "seconds" ]))
+              (List.mem key [ "tools"; "mounts"; "hidden"; "readonly"; "reads"; "net"; "boot"; "seconds"; "space" ]))
           fields
       with
       | Some (key, _) -> Error ("there is no setting called " ^ key)
@@ -309,6 +311,13 @@ let narrowed json os =
                         | Some (`Int seconds) when seconds > 0 -> Ok (Some seconds)
                         | Some _ -> Error "seconds is not a whole number above zero")
                         (fun seconds ->
+                      Result.bind
+                        (match List.assoc_opt "space" fields with
+                        | None -> Ok None
+                        | Some (`Int mebibytes) when mebibytes > 0 && mebibytes <= max_int / 1024 / 1024 ->
+                            Ok (Some (mebibytes * 1024 * 1024))
+                        | Some _ -> Error "space is not a whole number of MiB above zero")
+                        (fun space ->
                           Result.map
                             (fun net ->
                               let booting later os =
@@ -328,9 +337,13 @@ let narrowed json os =
                                    (fun seconds ->
                                      narrowing (fun allows ->
                                          { allows with seconds = min allows.seconds seconds }))
-                                   seconds)
+                                   seconds
+                              |> applied
+                                   (fun space ->
+                                     narrowing (fun allows -> { allows with space = min allows.space space }))
+                                   space)
                             (listed "net" fields
-                               ~expected:"a host such as registry.npmjs.org or *.crates.io" host)))))))))
+                               ~expected:"a host such as registry.npmjs.org or *.crates.io" host))))))))))
   | _ -> Error "it is not a JSON object"
 
 let view os = os.allows
@@ -464,6 +477,7 @@ let granting handles os =
               "module Main exposing (main)\n\nimport Agent exposing (Task, succeed)\n\n\nmain : Task Never ()\nmain =\n    succeed ()\n")))
 
 let withholding withheld os = { os with withheld = os.withheld @ withheld }
+let spaced bytes os = { os with allows = { os.allows with space = bytes } }
 let untrusting calls os = { os with untrusted = os.untrusted @ calls }
 let untrusted os = os.untrusted
 
@@ -511,6 +525,9 @@ let within ~parent os =
         (match asked.seconds <= held.seconds with
         | true -> None
         | false -> Some "its commands may run longer than the parent's");
+        (match asked.space <= held.space with
+        | true -> None
+        | false -> Some "its programs may make more than the parent's");
         (match
            List.for_all
              (fun api -> List.exists (fun other -> String.equal (Api.name other) (Api.name api)) held.apis)

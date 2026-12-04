@@ -32,7 +32,7 @@ let () =
     Result.map
       (fun run ->
         Lwt_main.run
-          (Run.run run ~fuel:Run.unmetered ~seen:[]
+          (Run.run run ~fuel:Run.unmetered ~space:(Os.view os).space ~seen:[]
              (Handler.staged (Os.workspace os) Handler.Open)
              ~settle:(fun _ -> Lwt.return (Ok ()))))
       (Run.compiled (Os.table os) source)
@@ -254,13 +254,19 @@ let () =
          let timed = Job.root ~clock:(fun _ -> alarm) ~journal:Job.Journal.unkept os (quota 100) in
          Lwt.wakeup ring ();
          match (capped, shared, spent, late, Lwt.state (Job.ended timed), Job.Quota.of_limits ~steps:(-1) ~tokens:0 ~seconds:0 ~shells:0) with
-         | 100, 40, (Return (Spent Steps), Return (Spent Steps)), Error _, Return Overtime, Error _ -> None
+         | ( 100,
+             40,
+             (Return (Spent { counted = Steps; over = 10 }), Return (Spent { counted = Steps; over = 10 })),
+             Error _,
+             Return Overtime,
+             Error _ ) ->
+             None
          | _ -> Some "jobs: quotas did not narrow, did not add up the tree, or did not end the subtree");
         (let os = Result.get_ok (handed (fresh ())) in
          let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept os (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:1_000_000 ~seconds:60 ~shells:5)) in
          let scripted = world os in
          let model =
-           Server.Model.served ~longest:max_int (fun ~system ~limit messages ->
+           Server.Model.served ~longest:max_int ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system ~limit messages ->
                Lwt.map
                  (Result.map (fun (reply : Llm.reply) ->
                       let read =
@@ -280,8 +286,8 @@ let () =
         (let os = Result.get_ok (handed (fresh ())) in
          let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept os (Result.get_ok (Job.Quota.of_limits ~steps:50 ~tokens:max_int ~seconds:60 ~shells:5)) in
          match within job (world os) with
-         | { ending = Error (Killed "the job used up its steps"); _ }, _ -> None
-         | _ -> Some "jobs: a session past its steps was not killed");
+         | { ending = Error (Killed "the job used up its steps, 1 past its quota"); _ }, _ -> None
+         | { ending; _ }, _ -> Some ("jobs: a session past its steps was not killed: " ^ Result.fold ~ok:Fun.id ~error:Driver.explained ending));
         (let os = Result.get_ok (handed (fresh ())) in
          let job = unlimited os in
          let started = Unix.gettimeofday () in
@@ -416,7 +422,7 @@ let () =
          let fresh_job amount = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) (tokens amount) in
          let limits = ref [] in
          let model =
-           Server.Model.served ~longest:300 (fun ~system:_ ~limit _ ->
+           Server.Model.served ~longest:300 ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system:_ ~limit _ ->
                limits := limit :: !limits;
                Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 5; output = 20 } }))
          in
@@ -428,7 +434,7 @@ let () =
          let _ = turned narrow in
          let narrow_limit = !limits in
          let refused = turned spent in
-         let silent = Server.Model.served ~longest:300 (fun ~system:_ ~limit:_ _ -> fst (Lwt.wait ())) in
+         let silent = Server.Model.served ~longest:300 ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system:_ ~limit:_ _ -> fst (Lwt.wait ())) in
          let started = Unix.gettimeofday () in
          let interrupted =
            Lwt_main.run
@@ -443,7 +449,7 @@ let () =
              975,
              94 :: _,
              Error (`Killed "the job used up its tokens"),
-             Return (Spent Tokens),
+             Return (Spent { counted = Tokens; over = 0 }),
              (Error (`Killed "Stop"), ()) )
            when Unix.gettimeofday () -. started < 2. ->
              None
@@ -461,14 +467,14 @@ let () =
          in
          let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept sealed (Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:100_000 ~seconds:60 ~shells:5)) in
          let model =
-           Server.Model.served ~longest:1000 (fun ~system:_ ~limit:_ _ ->
+           Server.Model.served ~longest:1000 ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system:_ ~limit:_ _ ->
                Lwt.return (Ok { Llm.text = "right"; usage = { Llm.unused with input = 40; output = 2 } }))
          in
          let judged source =
            Result.map
              (fun run ->
                Lwt_main.run
-                 (Run.run run ~fuel:Run.unmetered ~seen:[]
+                 (Run.run run ~fuel:Run.unmetered ~space:(Os.view sealed).space ~seen:[]
                     (Handler.judging (Server.Model.asking model job) (Handler.staged (Os.workspace sealed) Handler.Open))
                     ~settle:(fun _ -> Lwt.return (Ok ()))))
              (Run.compiled (Os.table sealed) source)
@@ -498,7 +504,7 @@ let () =
            Result.map
              (fun run ->
                Lwt_main.run
-                 (Run.run run ~fuel:Run.unmetered ~seen:[]
+                 (Run.run run ~fuel:Run.unmetered ~space:(Os.view sealed).space ~seen:[]
                     (Handler.asking
                        (fun ~question:_ answers -> Lwt.return (List.nth_opt answers 1))
                        (Handler.staged (Os.workspace sealed) Handler.Open))
@@ -1036,7 +1042,7 @@ let () =
               in
               let next = ref turns in
               let model =
-                Server.Model.served ~longest:300 (fun ~system:_ ~limit _ ->
+                Server.Model.served ~longest:300 ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system:_ ~limit _ ->
                     match !next with
                     | [] -> Lwt.return (Error (`Llm (Llm.Transport "no turn")))
                     | (text, kind, (input, output)) :: rest -> (
@@ -1063,12 +1069,12 @@ let () =
               in
               let again =
                 answered replayed
-                  (Server.Model.served ~longest:300 (fun ~system:_ ~limit:_ _ ->
+                  (Server.Model.served ~longest:300 ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system:_ ~limit:_ _ ->
                        incr called;
                        Lwt.return (Error (`Llm (Llm.Transport "the model was called")))))
               in
               first = again && !called = 0 && Lwt.state (Job.ended live) = Lwt.state (Job.ended replayed)) );
-      ( "a turn's overshoot comes only from its new tail, and once measured, a steady model never overshoots",
+      ( "a turn's overshoot comes only from its new tail, even as the cache expires, and once measured, a steady model never overshoots",
         fun () ->
           let texts (message : Llm.message) = String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts) in
           let overshoots tokens steps =
@@ -1077,15 +1083,16 @@ let () =
                 Job.Quota.unlimited
             in
             let systems = [| String.make 300 's'; "Critique the widget." |] in
-            let during = ref 0 and last = Array.make 2 [] in
+            let during = ref 0 and last = Array.make 2 [] and used = Array.make 2 0. and now = ref 0. in
             let model =
-              Server.Model.served ~longest:500 (fun ~system ~limit messages ->
+              Server.Model.served ~longest:500 ~cache_life:300. ~clock:(fun () -> !now) (fun ~system ~limit messages ->
                   during := Job.left job Tokens;
                   let which = match String.equal system systems.(0) with true -> 0 | false -> 1 in
-                  let before = last.(which) in
+                  let before = last.(which) and warm = !now -. used.(which) < 300. in
                   last.(which) <- messages;
+                  used.(which) <- !now;
                   let cached, fresh =
-                    match List.length before > 0 && List.length before <= List.length messages && List.filteri (fun at _ -> at < List.length before) messages = before with
+                    match warm && List.length before > 0 && List.length before <= List.length messages && List.filteri (fun at _ -> at < List.length before) messages = before with
                     | true -> (tokens system + List.fold_left (fun total message -> total + tokens (texts message)) 0 before, List.filteri (fun at _ -> at >= List.length before) messages)
                     | false -> (0, messages)
                   in
@@ -1105,7 +1112,8 @@ let () =
             in
             let conversations = Array.make 2 [] in
             List.mapi
-              (fun index (which, fresh, said) ->
+              (fun index (which, fresh, said, gap) ->
+                now := !now +. Float.of_int gap;
                 let added = List.mapi (fun at text -> { Llm.role = User; parts = [ Text (Printf.sprintf "%d.%d %s" index at text) ] }) said in
                 let tail, asked =
                   match (fresh, conversations.(which)) with
@@ -1118,8 +1126,8 @@ let () =
               steps
           in
           let open QCheck2.Gen in
-          let steps = list_size (int_range 1 12) (triple (int_bound 1) (int_bound 2) (list_size (int_range 1 3) (string_size ~gen:printable (int_bound 80)))) in
-          let shown steps = String.concat " | " (List.map (fun (which, fresh, said) -> Printf.sprintf "%d %d [%s]" which fresh (String.concat ";" (List.map String.escaped said))) steps) in
+          let steps = list_size (int_range 1 12) (quad (int_bound 1) (int_bound 2) (list_size (int_range 1 3) (string_size ~gen:printable (int_bound 80))) (int_bound 600)) in
+          let shown steps = String.concat " | " (List.map (fun (which, fresh, said, gap) -> Printf.sprintf "%d %d [%s] +%ds" which fresh (String.concat ";" (List.map String.escaped said)) gap) steps) in
           property "a turn's overshoot comes only from its new tail" ~print:shown steps (fun steps ->
               List.for_all
                 (fun (overshoot, tail) -> overshoot <= tail)
@@ -1144,7 +1152,7 @@ let () =
                   (fun (length, share) ->
                     let text = String.make length 'x' in
                     let model =
-                      Server.Model.served ~longest (fun ~system:_ ~limit _ ->
+                      Server.Model.served ~longest ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system:_ ~limit _ ->
                           let usage =
                             { Llm.unused with input = length / 4; output = Float.to_int (share *. Float.of_int limit) }
                           in
@@ -1278,8 +1286,10 @@ let () =
               && Job.left giver Tokens = max 0 (owned - before - spent)
               &&
               match (Lwt.state (Job.ended giver), Lwt.state (Job.ended gift)) with
-              | Return (Spent Tokens), Return (Spent Tokens) -> before + spent > owned
-              | Sleep, Return (Exhausted Tokens) -> spent > limit && before + spent <= owned
+              | Return (Spent { counted = Tokens; over }), Return (Spent { counted = Tokens; over = through }) ->
+                  before + spent > owned && over = before + spent - owned && through = over
+              | Sleep, Return (Exhausted { counted = Tokens; over }) ->
+                  spent > limit && before + spent <= owned && over = spent - limit
               | Sleep, Sleep -> spent <= limit
               | _ -> false) );
       ( "a model turn in a donation that cannot hold it gives Exhausted and spares the giver",
@@ -1291,7 +1301,7 @@ let () =
               let giver = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) (tokens 10_000) in
               let gift = Result.get_ok (Job.donated giver (tokens donation)) in
               let model =
-                Server.Model.served ~longest:200 (fun ~system:_ ~limit _ ->
+                Server.Model.served ~longest:200 ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system:_ ~limit _ ->
                     Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 34; output = min output limit } }))
               in
               match Lwt_main.run (Server.Model.turn model gift ~system:(String.make 100 's') [ { Llm.role = User; parts = [ Text "go" ] } ]) with
@@ -1300,7 +1310,7 @@ let () =
                   && Lwt.state (Job.ended giver) = Sleep
               | Error (`Exhausted Tokens) ->
                   donation < 36 && Job.left giver Tokens = 10_000 && Lwt.state (Job.ended giver) = Sleep
-                  && Lwt.state (Job.ended gift) = Return (Exhausted Tokens)
+                  && Lwt.state (Job.ended gift) = Return (Exhausted { counted = Tokens; over = 0 })
               | Error _ -> false) );
       ( "a turn cancelled, killed or cut while it logs gives back what it held, all the way up",
         fun () ->
@@ -1313,7 +1323,7 @@ let () =
               let write _ = match how with `Logging -> fst (Lwt.task ()) | `Cancelled | `Killed -> Lwt.return_unit in
               let agent = Result.get_ok (Job.child goal ~journal:(Job.Journal.kept write) os (tokens 5_000)) in
               let model =
-                Server.Model.served ~longest:200 (fun ~system:_ ~limit _ ->
+                Server.Model.served ~longest:200 ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system:_ ~limit _ ->
                     match how with
                     | `Logging -> Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 51; output = min output limit } })
                     | `Cancelled | `Killed -> fst (Lwt.task ()))
@@ -1424,7 +1434,7 @@ let () =
             QCheck2.Gen.(string_size ~gen:printable (int_bound 30))
             (fun text ->
               let job = unlimited (Os.granted "/w" ~net:[]) in
-              let model = Server.Model.served ~longest:100 (fun ~system:_ ~limit:_ _ -> failwith "segfault") in
+              let model = Server.Model.served ~longest:100 ~cache_life:300. ~clock:(fun () -> 0.) (fun ~system:_ ~limit:_ _ -> failwith "segfault") in
               match Lwt_main.run (Server.Model.turn model job ~system:"Plan." [ { Llm.role = User; parts = [ Text text ] } ]) with
               | Error (`Llm (Llm.Transport reason)) ->
                   holds "segfault" reason && Job.left job Tokens = max_int && Lwt.state (Job.ended job) = Sleep
@@ -1896,7 +1906,7 @@ let () =
               | Ok run, true, false -> (
                   match
                     Lwt_main.run
-                      (Run.run run ~fuel:Run.unmetered ~seen:[]
+                      (Run.run run ~fuel:Run.unmetered ~space:(Os.view os).space ~seen:[]
                          (Handler.channelled (Kernel.Channels.make ()) (Handler.staged (Os.workspace os) Handler.Open))
                          ~settle:(fun _ -> Lwt.return (Ok ())))
                   with
@@ -2033,6 +2043,34 @@ let () =
                 ("encoding shared text: "
                 ^ match failure with Too_large reason | Crashed reason | Stuck reason -> reason | Budget_exhausted -> "out of steps")
           | Error (`Undeclared _), _ -> failwith "encoding shared text: undeclared" );
+      ( "an agent's programs get their OS's space: 64 MiB unless the host sets it, and only lowered below",
+        fun () ->
+          let os = Os.granted "/w" ~net:[] in
+          let finished os =
+            match
+              ran os
+                (program "Int"
+                   "succeed (String.length (doubled 21 \"x\"))\n\n\n\
+                    doubled : Int -> String -> String\n\
+                    doubled n s =\n    if n == 0 then\n        s\n\n    else\n        doubled (n - 1) (s ++ s)")
+            with
+            | Ok (Ok (Run.Finished (Ok (V_number length)), _)) -> Ok length
+            | Ok (Ok (Run.Finished (Error (`Interp (Interp.Too_large _))), _)) -> Error `Too_large
+            | _ -> Error `Other
+          in
+          let lowered = Os.narrowed (`Assoc [ ("space", `Int 1) ]) os in
+          match
+            ( (Os.view os).space,
+              finished os,
+              Result.map finished lowered,
+              finished (Os.spaced (1024 * 1024) os),
+              Result.map (fun os -> (Os.view os).space) (Os.narrowed (`Assoc [ ("space", `Int 1000) ]) (Os.spaced 1024 os)),
+              Os.narrowed (`Assoc [ ("space", `Int 0) ]) os,
+              Result.bind lowered (fun parent -> Os.within ~parent os),
+              Result.bind lowered (fun child -> Os.within ~parent:os child) )
+          with
+          | 67108864, Ok 2097152., Ok (Error `Too_large), Error `Too_large, Ok 1024, Error _, Error _, Ok _ -> ()
+          | _ -> failwith "the space of an OS did not reach its programs, or a profile or a child raised it" );
       ( "a value that fits its space takes at most six times it on the wire",
         fun () ->
           let program = Interp.load ~budget:(Total 1) [] in
@@ -2650,6 +2688,35 @@ let () =
                         whole)
               && List.length followed = List.length (List.filter_map projected followed)
               && List.filter_map projected all = tagged whole) );
+      ( "an attached client sees how far past its quota a job went",
+        fun () ->
+          let quota = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:10 ~seconds:60 ~shells:5) in
+          let root =
+            Job.root ~name:"root" ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) quota
+          in
+          let socket = Filename.temp_file "ta" ".sock" in
+          Sys.remove socket;
+          Lwt.async (fun () -> Attach.served root ~socket);
+          Job.charge root Tokens 25;
+          let lines request =
+            let rec tried left =
+              let got = ref [] in
+              Lwt.bind (Attach.attached ~socket request ~on:(fun json -> Lwt.return (got := json :: !got))) (function
+                | Ok () -> Lwt.return (List.rev !got)
+                | Error _ when left > 0 -> Lwt.bind (Lwt.pause ()) (fun () -> tried (left - 1))
+                | Error reason -> Lwt.return [ `String reason ])
+            in
+            tried 1000
+          in
+          let followed = Lwt_main.run (lines (Follow (Job.number root))) in
+          let tree = Lwt_main.run (lines Jobs) in
+          Sys.remove socket;
+          match (List.rev followed, tree) with
+          | ( `Assoc [ ("job", `Int number); ("finished", `String "the job used up its tokens, 15 past its quota"); ("over", `Int 15) ] :: _,
+              [ `Assoc fields ] )
+            when number = Job.number root && List.assoc_opt "over" fields = Some (`Int 15) ->
+              ()
+          | _ -> failwith "the overshoot of a job did not reach an attached client" );
       ( "a call beyond the manifest is refused before any layer, and ceilings meet",
         fun () ->
           let program = Interp.load ~budget:(Total 1) [] in
@@ -2826,7 +2893,7 @@ let () =
             let os, now, outcome =
               legacy
                 (fun program handler ->
-                  Run.run program ~fuel:Run.unmetered ~seen:[] handler ~settle:(fun _ -> Lwt.return (Ok ())))
+                  Run.run program ~fuel:Run.unmetered ~space:max_int ~seen:[] handler ~settle:(fun _ -> Lwt.return (Ok ())))
                 (int_of_string seed)
             in
             match (Os.replays ~abi:2 ~image os, String.equal now digest, String.equal outcome (String.concat " " rest)) with

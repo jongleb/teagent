@@ -29,6 +29,7 @@ val unmetered : fuel
 val run :
   t ->
   fuel:fuel ->
+  space:int ->
   seen:Value.source list ->
   Handler.Overlay.t Handler.t ->
   settle:(Handler.Overlay.t -> (unit, 'e) result Lwt.t) ->

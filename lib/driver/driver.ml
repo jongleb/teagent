@@ -301,7 +301,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
     in
     let rec ran history run =
       let* went =
-        Run.run run ~fuel ~seen:(List.concat_map Value.sources !performed) watched ~settle:(fun overlay -> Lwt.map (Result.map ignore) (settled overlay))
+        Run.run run ~fuel ~space:(Os.view !os).space ~seen:(List.concat_map Value.sources !performed) watched ~settle:(fun overlay -> Lwt.map (Result.map ignore) (settled overlay))
       in
       match went with
       | Error problem -> Lwt.return (refused history problem)

@@ -1,29 +1,28 @@
 open Lwt.Syntax
 
 module Model = struct
-  type caching = Caches | Uncached
+  type warmth = Cold | Warm of { until : float }  (** Whether the provider keeps a prompt, and until when. *)
   type measured = { sent : int; read : int }
 
   type t = {
     longest : int;
+    cache_life : float;
+    clock : unit -> float;
     answer : system:string -> limit:int -> Llm.message list -> (Llm.reply, [ `Llm of Llm.error ]) result Lwt.t;
-    mutable known : (string * (Llm.message list * int * caching)) list;
+    mutable known : (string * (Llm.message list * int * warmth)) list;
     mutable measured : measured;
   }
 
-  let served ~longest answer = { longest; answer; known = []; measured = { sent = 0; read = 0 } }
+  let served ~longest ~cache_life ~clock answer =
+    { longest; cache_life; clock; answer; known = []; measured = { sent = 0; read = 0 } }
 
-  let of_llm provider =
-    {
-      longest = Llm.longest;
-      answer = (fun ~system ~limit messages -> Llm.answered provider ~limit ~system messages);
-      known = [];
-      measured = { sent = 0; read = 0 };
-    }
+  let of_llm ~clock provider =
+    served ~longest:Llm.longest ~cache_life:(Llm.cache_life provider) ~clock (fun ~system ~limit messages ->
+        Llm.answered provider ~limit ~system messages)
 
   let turn model job ~system messages =
     let stopped : Job.ending -> _ = function
-      | Exhausted counted -> `Exhausted counted
+      | Exhausted { counted; _ } -> `Exhausted counted
       | (Killed _ | Spent _ | Overtime) as ending -> `Killed (Job.explained ending)
     in
     let written (message : Llm.message) =
@@ -52,13 +51,16 @@ module Model = struct
       | { read = 0; _ } -> (bytes + 2) / 3
       | { sent; read } -> ((bytes * read * 11) + (sent * 10) - 1) / (sent * 10)
     in
+    let asked = model.clock () in
     let estimate =
       1
       + Option.value
           ~default:(tokens (String.length system + bytes messages))
-          (Option.bind (List.assoc_opt system model.known) (fun (before, counted, caching) ->
+          (Option.bind (List.assoc_opt system model.known) (fun (before, counted, warmth) ->
                Option.map
-                 (fun tail -> (match caching with Caches -> (counted + 9) / 10 | Uncached -> counted) + tokens (bytes tail))
+                 (fun tail ->
+                   (match warmth with Warm { until } when asked < until -> (counted + 9) / 10 | Warm _ | Cold -> counted)
+                   + tokens (bytes tail))
                  (beyond before messages)))
     in
     let tool =
@@ -95,7 +97,11 @@ module Model = struct
               model.known <-
                 List.take 16
                   (( system,
-                     (messages, prompt, match reply.usage.cached + reply.usage.written with 0 -> Uncached | _ -> Caches) )
+                     ( messages,
+                       prompt,
+                       match reply.usage.cached + reply.usage.written with
+                       | 0 -> Cold
+                       | _ -> Warm { until = asked +. model.cache_life } ) )
                   :: List.remove_assoc system model.known);
               Ok reply
           | Error problem ->

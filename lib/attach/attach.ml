@@ -36,6 +36,10 @@ let served root ~socket =
           followers := going;
           List.iter (fun (_, push) -> push None) ended
       | Began _ | Tasked _ | Forked _ | Heard _ -> ());
+  let past : Job.ending -> _ = function
+    | Spent { over; _ } | Exhausted { over; _ } when over > 0 -> [ ("over", `Int over) ]
+    | Killed _ | Spent _ | Exhausted _ | Overtime -> []
+  in
   let happened (number, (happening : Job.happening)) =
     `Assoc
       (("job", `Int number)
@@ -46,12 +50,12 @@ let served root ~socket =
       | Tasked task -> [ ("tasked", `String task) ]
       | Forked { process; parent } -> [ ("forked", `Assoc [ ("process", `Int process); ("parent", `Int parent) ]) ]
       | Heard { process; event } -> [ ("process", `Int process); ("event", Driver.event_to_json event) ]
-      | Finished ending -> [ ("finished", `String (Job.explained ending)) ]))
+      | Finished ending -> ("finished", `String (Job.explained ending)) :: past ending))
   in
   let rec tree (seen : Job.seen) =
     let limited limit = match limit with limit when limit = max_int -> `Null | limit -> `Int limit in
     `Assoc
-      [
+      ([
         ("job", `Int seen.number);
         ("name", `String seen.name);
         ( "quota",
@@ -72,6 +76,7 @@ let served root ~socket =
         ("tasks", `List (List.map (fun task -> `String task) seen.tasks));
         ("below", `List (List.map tree seen.below));
       ]
+      @ Option.fold ~none:[] ~some:past seen.ending)
   in
   let answered client =
     let input = Lwt_io.of_fd ~mode:Input client and output = Lwt_io.of_fd ~mode:Output client in

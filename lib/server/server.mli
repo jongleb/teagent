@@ -5,10 +5,12 @@ module Model : sig
 
   val served :
     longest:int ->
+    cache_life:float ->
+    clock:(unit -> float) ->
     (system:string -> limit:int -> Llm.message list -> (Llm.reply, [ `Llm of Llm.error ]) result Lwt.t) ->
     t
 
-  val of_llm : Llm.t -> t
+  val of_llm : clock:(unit -> float) -> Llm.t -> t
 
   val turn :
     t ->

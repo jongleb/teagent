@@ -57,7 +57,7 @@ promise. A job (`Job.t`) is a node of a tree: an OS, a quota, and the jobs under
 let root = Job.root ~clock:Lwt_unix.sleep os Job.Quota.unlimited
 let quota = Result.get_ok (Job.Quota.of_limits ~steps:5_000_000 ~tokens:200_000 ~seconds:600 ~shells:20)
 let maker = Result.get_ok (Job.child root maker_os quota)
-let model = Server.Model.served ~longest:16_000 host_turn
+let model = Server.Model.served ~longest:16_000 ~cache_life:300. ~clock:Unix.gettimeofday host_turn
 let world =
   { world with
     ask = Server.Model.asking model maker;
@@ -81,17 +81,20 @@ let () = Job.kill maker "Stopped by the person"
   shell's copy lacks it, and every child job must withhold it too.
 - The session uses the job's OS in place of `world.os`. It charges interpreter steps and each
   shell command to the job.
-- Tokens are the model server's to charge. `Server.Model.served ~longest turn` wraps the host's
-  own model call, which takes a `~limit` on the tokens it may write. `Server.Model.asking model
+- Tokens are the model server's to charge. `Server.Model.served ~longest ~cache_life ~clock turn`
+  wraps the host's own model call, which takes a `~limit` on the tokens it may write;
+  `cache_life` is how many seconds the provider keeps a prompt in its cache after a turn uses it
+  (300 for Anthropic's default cache, 3600 for its hour-long one; `Llm.cache_life` for teagent's
+  client). `Server.Model.asking model
   job` is a `world.ask`, and `Handler.judging` takes it too, so the session's turns and its
   programs' `Model.judge` calls both count. Each turn first holds its tokens in the job: an
   estimate of what it reads (the provider's count for the conversation's last turn under the
-  same system prompt, a tenth of it if the provider caches, plus what is new at the bytes per
-  token this server has measured) and up to `longest` written, cut to what the job has left, and
+  same system prompt, a tenth of it if that turn used the provider's cache less than
+  `cache_life` ago, plus what is new at the bytes per token this server has measured) and up to `longest` written, cut to what the job has left, and
   the cut is the `limit` the host's call gets. On the reply the job is charged what the reply
   read and wrote, a token read from the provider's cache counting a tenth, as the provider
   prices it, and the rest goes back. A turn that cannot hold
-  its estimate and one token ends the job with `Spent Tokens`. A plain `ask` that does not go
+  its estimate and one token ends the job with `Spent { counted = Tokens; over = 0 }`. A plain `ask` that does not go
   through the server is not counted.
 - A host's server can be supervised: `Handler.supervised ~name restart start handler` answers
   the calls `name.*` with the server `start ()` makes, turns its exceptions into failed calls,
@@ -113,8 +116,11 @@ let () = Job.kill maker "Stopped by the person"
   nothing; so does a turn whose promise the caller cancels, and one the job's kill ended: the
   refund reaches every job above even when the job itself has ended. A turn cancelled while its
   journal entry is being written keeps the charge of the reply it already had.
-- A job ends when it is killed, when it or a job above it goes past a quota (`Spent Steps`,
-  `Spent Tokens`, `Spent Shells`), or when its seconds run out (`Overtime`, timed by `clock`).
+- A job ends when it is killed, when it or a job above it goes past a quota (`Spent { counted;
+  over }`, `counted` being `Steps`, `Tokens` or `Shells`), or when its seconds run out
+  (`Overtime`, timed by `clock`). `over` is how far past the quota the last charge took it, as
+  when a turn read more than it held: `0` when the job stopped short of the quota, and
+  `Job.explained` adds it (", 1200 past its quota").
   Its whole subtree ends with it, and `Job.ended` resolves for each of them.
 - A session whose job ends stops at once, even while it waits on the model, the person, a
   consent or a command; a running command is terminated. Nothing staged is written. Every
@@ -140,7 +146,8 @@ request per connection:
 
 - `{"jobs":null}` answers the tree;
 - `{"follow":N}` answers what job N and the jobs under it heard, the last 10 000 things kept,
-  then each new one, and closes when the job ends;
+  then each new one, and closes when the job ends; a job that went past its quota ends with
+  `"over"` beside `"finished"`, and has it in the tree too;
 - `{"kill":N,"reason":"…"}` answers `{"killed":N}` and kills the job and everything under it.
 
 `Attach.attached ~socket request ~on` is the client. Every live `teagent` run and `teagent --mcp`
@@ -164,6 +171,9 @@ let handler =
   with `Interp.Too_large "it made more than … bytes of text and lists"`; so does a view, a
   tool's argument or a task's result larger than the space, with the reason naming which.
 - `Interp.fits program ~what value` measures any other value the host takes from the program.
+- A session's programs get the space of their OS (R-T175): 64 MiB, which the host sets with
+  `Os.spaced bytes os`, a profile only lowers (`"space"`, in MiB), and a child OS may not
+  exceed. `teagent` and `teagent --mcp` run every program the agent sends with it.
 - A call outside the ceiling is refused before `person` is ever asked: a file call fails with
   `Denied`, a driver call with the driver's refusal, `grep` finds nothing and `shell` exits 126.
 

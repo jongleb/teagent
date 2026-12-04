@@ -39,6 +39,7 @@ val unused : usage
 val added : usage -> usage -> usage
 
 val longest : int
+val cache_life : t -> float
 val answered : t -> limit:int -> system:string -> message list -> (reply, [> `Llm of error ]) result Lwt.t
 val efforts : (string * effort) list
 

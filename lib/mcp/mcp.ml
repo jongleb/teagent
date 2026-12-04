@@ -336,7 +336,7 @@ let handled program json =
     and performed run =
         let before = !(program.carried) in
         let* outcome =
-          Run.run run ~fuel:Run.unmetered ~seen:(List.concat_map Value.sources !(program.performed)) program.handler ~settle:(fun overlay ->
+          Run.run run ~fuel:Run.unmetered ~space:(Os.view program.os).space ~seen:(List.concat_map Value.sources !(program.performed)) program.handler ~settle:(fun overlay ->
               Lwt.map (Result.map ignore) (applied (Handler.Overlay.changes overlay)))
         in
         match outcome with

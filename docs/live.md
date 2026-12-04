@@ -150,7 +150,7 @@ On the host, `Live.Server.started program server` reads the value and `Live.Serv
 answers one request, giving the server with its next model. `Server.Program.started program
 server job` keeps that model between requests, charges each request's steps to the job (the
 program's own budget, `Each n`, bounds one request) and answers `Refused` once the job ends or
-when the program fails, saying why. `Os.serving name (Server.Program.answered served) os` mounts
+when the program fails, saying why. `Os.serving name (fun ~caller:_ -> Server.Program.answered served) os` mounts
 it as the root `/name` (R-T168): see `docs/micro-os.md`, "Served roots".
 
 A host can also mount a server it writes itself, such as one that reaches a remote daemon over

@@ -2749,7 +2749,7 @@ let () =
             Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) Job.Quota.unlimited
           in
           let served project served =
-            Result.get_ok (Os.serving "scratch" (Server.Program.answered served) (Os.granted project ~net:[]))
+            Result.get_ok (Os.serving "scratch" (fun ~caller:_ -> Server.Program.answered served) (Os.granted project ~net:[]))
           in
           let names = [| "a.md"; "notes/a.md"; "notes/b.md"; "notes/deep/c.md"; "locked/d.md" |] in
           let at index = Result.get_ok (Tools.Path.of_rooted ("/scratch/" ^ names.(index mod Array.length names))) in
@@ -2864,7 +2864,7 @@ let () =
                    (match tasked with Refused why -> why | _ -> "answered")) );
       ( "one served root mounts in OSes built apart, and a child of one may run in the other",
         fun () ->
-          let answer _ = Lwt.return Scheme.Unsupported in
+          let answer ~caller:_ _ = Lwt.return Scheme.Unsupported in
           let root = Result.get_ok (Tools.served ~name:"scratch" answer) in
           let mounted os = Result.map fst (Os.rooting root os) in
           let parent = mounted (Os.granted "/p" ~net:[]) and child = mounted (Os.granted "/p" ~net:[] ~apis:[]) in
@@ -2877,9 +2877,47 @@ let () =
           with
           | Ok _, Error _, Error twice, Error _ when holds "two roots are called scratch" twice -> ()
           | _ -> failwith "a root built once did not mount in two OSes as the same root" );
+      ( "a served root knows which OS asks, so one /ui shows each process only what it may see",
+        fun () ->
+          let refs = [ ("file/x", "Mira's notes"); ("person/mira", "Mira"); ("widget/SentryIssues", "issues for Mira") ] in
+          let callers = ref [] in
+          let answer ~caller (request : Scheme.request) =
+            callers := caller :: !callers;
+            let seen =
+              List.filter
+                (fun (ref, _) ->
+                  match caller with
+                  | Scheme.Named "person" -> true
+                  | Named _ | Unnamed -> not (String.starts_with ~prefix:"person/" ref))
+                refs
+            in
+            Lwt.return
+              (match request with
+              | Search { pattern; glob } ->
+                  Scheme.Found
+                    (List.concat_map
+                       (fun (path, text) ->
+                         List.map (fun (hit : Tools.found) -> { Scheme.path; line = hit.line; text = hit.text }) (Tools.search ~pattern ~glob ~path text))
+                       seen)
+              | List _ | Read _ | Write _ | Remove _ | Stat _ | Commit _ -> Unsupported)
+          in
+          let root = Result.get_ok (Tools.served ~name:"ui" answer) in
+          let found caller =
+            let os = fst (Result.get_ok (Os.rooting root (Os.granted (fresh ()) ~net:[]))) in
+            Result.fold ~ok:(fun (found, _) -> List.map (fun (found : Tools.found) -> found.path) found) ~error:(fun _ -> [])
+              (Lwt_main.run (Tools.grep (Os.workspace (Os.calling caller os)) ~pattern:"Mira" ~glob:"/ui/**"))
+          in
+          match (found (Named "agentA"), found (Named "person"), found Unnamed, List.rev !callers) with
+          | ( [ "/ui/file/x"; "/ui/widget/SentryIssues" ],
+              [ "/ui/file/x"; "/ui/person/mira"; "/ui/widget/SentryIssues" ],
+              [ "/ui/file/x"; "/ui/widget/SentryIssues" ],
+              [ Named "agentA"; Named "person"; Unnamed ] ) ->
+              ()
+          | agent, person, _, _ ->
+              failwith ("ui: the server did not see who asked: agent [" ^ String.concat ", " agent ^ "], person [" ^ String.concat ", " person ^ "]") );
       ( "a mount keeps the path the person knows while its handle has a name a program can use",
         fun () ->
-          let answer = function
+          let answer ~caller:_ = function
             | Scheme.Read "a.txt" -> Lwt.return (Scheme.Contents { text = "box"; version = None })
             | request -> Lwt.return (Scheme.Missing (match request with Read path | List path | Remove path | Stat path -> path | Write { path; _ } -> path | Search { glob; _ } -> glob | Commit _ -> ""))
           in
@@ -2910,7 +2948,7 @@ let () =
           List.iter (fun (path, text) -> put path text)
             [ ("api/config.ml", "let parse_config x = x\n"); ("api/main.ml", "let () = parse_config ()\n"); ("secret/key.ml", "parse_config\n"); ("readme.md", "nothing\n") ];
           let commits = ref `Atomic in
-          let answer (request : Scheme.request) =
+          let answer ~caller:_ (request : Scheme.request) =
             incr flying;
             most := max !most !flying;
             let* () = Lwt.pause () in
@@ -3013,13 +3051,13 @@ let () =
           in
           online := true;
           let walked, walking =
-            let plain (request : Scheme.request) =
+            let plain ~caller (request : Scheme.request) =
               match request with
               | List "" ->
                   Lwt.return
                     (Scheme.Listing
                        (List.init 20 (fun index -> { Scheme.name = Printf.sprintf "f%d.txt" index; kind = File; size = 1 })))
-              | Read _ -> answer request
+              | Read _ -> answer ~caller request
               | Search _ -> Lwt.return Scheme.Unsupported
               | List _ | Write _ | Remove _ | Stat _ | Commit _ -> Lwt.return (Scheme.Missing "")
             in

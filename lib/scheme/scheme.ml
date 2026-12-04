@@ -7,6 +7,9 @@ type entry = { name : string; kind : kind; size : int }
 (** A line a search found: the file's path under the scheme, the line's number from 1, its text. *)
 type found = { path : string; line : int; text : string }
 
+(** Who asks a server: the name the host gave the OS the call runs in, or no name. *)
+type caller = Unnamed | Named of string
+
 (** A file's new text, or [None] to remove it. *)
 type written = { path : string; text : string option }
 

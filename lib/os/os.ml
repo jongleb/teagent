@@ -37,6 +37,7 @@ type t = {
   rules : (Lang.Skill.t * Lang.t list) list;
   withheld : Tools.withheld list;
   untrusted : string list;
+  caller : Scheme.caller;
 }
 
 let granted ?(apis = []) root ~net =
@@ -61,6 +62,7 @@ let granted ?(apis = []) root ~net =
     home = Granted;
     withheld = [];
     untrusted = [];
+    caller = Unnamed;
   }
 
 let taught skills os = { os with skills = os.skills @ skills }
@@ -362,7 +364,7 @@ let workspace os =
       seconds = os.allows.seconds;
       apis = os.allows.apis;
     }
-    (Tools.withholding os.withheld (Tools.binding os.roots (Tools.at os.root)))
+    (Tools.calling os.caller (Tools.withholding os.withheld (Tools.binding os.roots (Tools.at os.root))))
 
 let moved directory os =
   let apart one other =
@@ -381,6 +383,7 @@ let moved directory os =
 
 let bound os root = ({ os with roots = os.roots @ [ root ] }, Tools.Root.path root)
 let binding name directory os = Result.map (bound os) (Tools.rooted (workspace os) ~name directory)
+let calling caller os = { os with caller }
 let rooting (root : Tools.Root.t) os = Result.map (fun _ -> bound os root) (Tools.unbound (workspace os) root.name)
 let serving name answer os = Result.bind (Tools.served ~name answer) (fun root -> rooting root os)
 

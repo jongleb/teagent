@@ -26,8 +26,9 @@ val reading : string list -> t -> t
 val reaching : string list -> t -> t
 val narrowed : Yojson.Safe.t -> t -> (t, string) result
 val binding : string -> string -> t -> (t * Tools.Path.t, string) result
-val serving : string -> (Scheme.request -> Scheme.response Lwt.t) -> t -> (t * Tools.Path.t, string) result
+val serving : string -> (caller:Scheme.caller -> Scheme.request -> Scheme.response Lwt.t) -> t -> (t * Tools.Path.t, string) result
 val rooting : Tools.Root.t -> t -> (t * Tools.Path.t, string) result
+val calling : Scheme.caller -> t -> t
 val granting : (string * Kernel.Handle.t) list -> t -> (t, string) result
 val keeping : string list -> t -> t
 val withholding : Tools.withheld list -> t -> t

@@ -82,7 +82,10 @@ type limits = {
   apis : Api.t list;
 }
 module Root = struct
-  type served = { answer : Scheme.request -> Scheme.response Lwt.t; versions : (string, Digest.t * string) Hashtbl.t }
+  type served = {
+    answer : caller:Scheme.caller -> Scheme.request -> Scheme.response Lwt.t;
+    versions : (string, Digest.t * string) Hashtbl.t;
+  }
   type backing = Directory of string | Served of served
   type t = { name : string; backing : backing }
 
@@ -98,7 +101,7 @@ module Root = struct
 end
 
 type withheld = { path : Path.t; except : Path.t list }
-type t = { root : string; roots : Root.t list; limits : limits; withheld : withheld list }
+type t = { root : string; roots : Root.t list; limits : limits; withheld : withheld list; caller : Scheme.caller }
 
 let at root =
   {
@@ -109,6 +112,7 @@ let at root =
     roots = [];
     limits = { mounts = []; reads = Anywhere; net = []; seconds = 1800; apis = [] };
     withheld = [];
+    caller = Unnamed;
   }
 
 let directories workspace =
@@ -155,6 +159,7 @@ let rooted workspace ~name directory =
       | Ok _, _ -> Error (directory ^ " overlaps the project or another root"))
 
 let binding roots workspace = { workspace with roots }
+let calling caller workspace = { workspace with caller }
 let withholding withheld workspace = { workspace with withheld = workspace.withheld @ withheld }
 
 let dotenv name =
@@ -293,7 +298,7 @@ let serving workspace access (path : Path.t) =
               Some (Ok (server, String.concat "/" parts)))
   | `Root _, ([] | [ _ ]) | `Project, _ -> None
 
-let asked path (server : Root.served) request =
+let asked workspace path (server : Root.served) request =
   Lwt.map
     (function
       | Scheme.Refused why -> Error (`Tools (Denied ((path :> string) ^ ": " ^ why)))
@@ -301,7 +306,7 @@ let asked path (server : Root.served) request =
       | Unavailable why -> Error (`Tools (Unavailable ((path :> string) ^ ": the mount is offline: " ^ why)))
       | (Listing _ | Contents _ | Done | Found _ | Cut _ | Stated _ | Unsupported) as answered -> Ok answered)
     (Lwt.catch
-       (fun () -> server.answer request)
+       (fun () -> server.answer ~caller:workspace.caller request)
        (function
          | Lwt.Canceled as stop -> Lwt.reraise stop
          | problem -> Lwt.return (Scheme.Refused ("the server failed: " ^ Printexc.to_string problem))))
@@ -327,7 +332,7 @@ let read workspace (path : Path.t) =
           | Ok (Listing _ | Done | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
               unexpected path
           | Error _ as failed -> failed)
-        (asked path server (Read inside))
+        (asked workspace path server (Read inside))
   | None ->
   match located workspace `Reading path with
   | Error _ as denied -> Lwt.return denied
@@ -370,7 +375,7 @@ let write workspace (path : Path.t) content =
           | Ok (Listing _ | Contents _ | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
               unexpected path
           | Error _ as failed -> failed)
-        (asked path server (Write { path = inside; text = content }))
+        (asked workspace path server (Write { path = inside; text = content }))
   | None ->
   match located workspace `Writing path with
   | Error _ as denied -> Lwt.return denied
@@ -410,7 +415,7 @@ let placed workspace change =
               | Ok (Listing _ | Contents _ | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
                   unexpected change.path
               | Error _ as failed -> failed)
-            (asked change.path server (Remove inside))
+            (asked workspace change.path server (Remove inside))
       | None ->
       match located workspace `Writing change.path with
       | Error _ as denied -> Lwt.return denied
@@ -638,13 +643,13 @@ let grep workspace ~pattern ~glob =
                    | Ok (_, Some Hidden) | Error _ -> None)
                  found
           in
-          let* searched = asked glob server (Search { pattern; glob = inside }) in
+          let* searched = asked workspace glob server (Search { pattern; glob = inside }) in
           match searched with
           | Ok (Found found) -> Lwt.return (Ok (matched found, []))
           | Ok (Cut { found; why }) -> Lwt.return (Ok (matched found, [ Cut { glob; why } ]))
           | Ok Unsupported ->
               let rec listed folder =
-                let* answered = asked (prefix ^ folder) server (List folder) in
+                let* answered = asked workspace (prefix ^ folder) server (List folder) in
                 match answered with
                 | Ok (Listing entries) ->
                     let+ nested =
@@ -1443,7 +1448,7 @@ let commit workspace changes =
         match expected with
         | None -> reread ()
         | Some expected -> (
-            let* stated = asked change.path server (Stat inside) in
+            let* stated = asked workspace change.path server (Stat inside) in
             match (expected, stated) with
             | `Absent, Error (`Tools (Not_found _)) -> Lwt.return `Unchanged
             | `Version version, Ok (Stated now) when String.equal version now -> Lwt.return `Unchanged
@@ -1491,7 +1496,7 @@ let commit workspace changes =
             | (first, _) :: _ ->
             let first = first.path in
             let* answered =
-              asked first server (Commit (List.map (fun ((change : change), inside) -> { Scheme.path = inside; text = change.after }) changes))
+              asked workspace first server (Commit (List.map (fun ((change : change), inside) -> { Scheme.path = inside; text = change.after }) changes))
             in
             List.iter (fun (_, inside) -> Hashtbl.remove server.versions inside) changes;
             match answered with

@@ -309,9 +309,9 @@ before.
 ### Served roots
 
 A root can be a server instead of a directory: `Os.serving "scratch" answer os` gives the OS and
-the path `/scratch`, where `answer : Scheme.request -> Scheme.response Lwt.t` answers the scheme
+the path `/scratch`, where `answer : caller:Scheme.caller -> Scheme.request -> Scheme.response Lwt.t` answers the scheme
 protocol (`docs/live.md`, "Servers of a scheme"), and a program's server is mounted with
-`Server.Program.answered`. To the kernel it is a root like any other: only a handle on
+`fun ~caller:_ -> Server.Program.answered served`. To the kernel it is a root like any other: only a handle on
 `Under /scratch` reaches it, with the rights the handle holds, an ambient `read "/scratch/a"` is
 `Denied`, mounts such as `Hidden` on `/scratch/private` hold, and every call through it is
 journaled as the plain call it became. `Tools.read` asks `Read`, and keeps the version a
@@ -338,7 +338,11 @@ host that builds the OSes of a parent and a child apart makes the root once with
 `Tools.served ~name answer` and mounts it in each with `Os.rooting root os` (R-T179). A root's name is
 its path, so it may be the name the person knows, such as `build-box` (a lowercase letter, then
 letters, digits, `-`, `_` or `.`); the handle on it has a name of its own that a program can use,
-such as `buildBox` (R-T182). A property test
+such as `buildBox` (R-T182). A server is told who asks: `answer ~caller request`, where `caller` is the name
+the host gave the OS the call runs in with `Os.calling (Named "agentA") os`, or `Unnamed`. The
+host built that OS, so it knows its rights from the name, and one root such as `/ui` can answer
+each process with only what that process may see (R-T183); an OS made from another, such as a
+spawned child's, keeps its name until the host gives it another. A property test
 checks that a served root reads, writes, removes and greps like the folder its program keeps; a
 second test checks a remote server: one `Search` per grep, `Stat` and `Write` alone on commit, and
 the offline answers.

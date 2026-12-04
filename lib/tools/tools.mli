@@ -49,7 +49,7 @@ module Root : sig
   (** What a root's files are. *)
   type backing =
     | Directory of string  (** A directory of the machine. *)
-    | Served of served  (** A server that answers the scheme of the root's name. *)
+    | Served of served  (** A server that answers the scheme of the root's name, told who asks. *)
 
   type t = private { name : string; backing : backing }
 
@@ -62,7 +62,8 @@ type withheld = { path : Path.t; except : Path.t list  (** Each relative to [pat
 
 val at : string -> t
 val rooted : t -> name:string -> string -> (Root.t, string) result
-val served : name:string -> (Scheme.request -> Scheme.response Lwt.t) -> (Root.t, string) result
+val served : name:string -> (caller:Scheme.caller -> Scheme.request -> Scheme.response Lwt.t) -> (Root.t, string) result
+val calling : Scheme.caller -> t -> t
 val unbound : t -> string -> (string, string) result
 val binding : Root.t list -> t -> t
 val withholding : withheld list -> t -> t

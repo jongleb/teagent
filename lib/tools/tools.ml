@@ -87,7 +87,8 @@ module Root = struct
   let path root = "/" ^ root.name
 end
 
-type t = { root : string; roots : Root.t list; limits : limits }
+type withheld = { path : Path.t; except : Path.t list }
+type t = { root : string; roots : Root.t list; limits : limits; withheld : withheld list }
 
 let at root =
   {
@@ -97,6 +98,7 @@ let at root =
       | false -> root);
     roots = [];
     limits = { mounts = []; reads = Anywhere; net = []; seconds = 1800; apis = [] };
+    withheld = [];
   }
 
 let rooted workspace ~name directory =
@@ -126,6 +128,7 @@ let rooted workspace ~name directory =
       | Ok _, _ -> Error (directory ^ " overlaps the project or another root"))
 
 let binding roots workspace = { workspace with roots }
+let withholding withheld workspace = { workspace with withheld = workspace.withheld @ withheld }
 
 let dotenv name =
   let name = String.lowercase_ascii name in
@@ -137,16 +140,23 @@ let dotenv name =
              [ ".example"; ".sample"; ".template"; ".dist" ])
 
 let mounted workspace (inside : Path.t) =
-  match dotenv (Filename.basename inside) with
-  | true -> Some Hidden
-  | false ->
+  let path = String.lowercase_ascii (inside :> string) in
+  let under entry =
+    let entry = String.lowercase_ascii entry in
+    String.equal path entry || String.starts_with ~prefix:(entry ^ "/") path
+  in
+  match
+    ( dotenv (Filename.basename inside),
+      List.exists
+        (fun { path = kept; except } ->
+          under kept && not (List.exists (fun (opened : Path.t) -> under (kept ^ "/" ^ opened)) except))
+        workspace.withheld )
+  with
+  | true, _ | _, true -> Some Hidden
+  | false, false ->
       List.fold_left
         (fun strictest ((entry : Path.t), mount) ->
-          let entry = String.lowercase_ascii (entry :> string)
-          and path = String.lowercase_ascii (inside :> string) in
-          match
-            (String.equal path entry || String.starts_with ~prefix:(entry ^ "/") path, strictest, mount)
-          with
+          match (under entry, strictest, mount) with
           | false, _, _ -> strictest
           | true, (Some Hidden as kept), _ | true, (Some Readonly as kept), (Readonly | Scratch) -> kept
           | true, (None | Some Scratch), _ | true, Some Readonly, Hidden -> Some mount)
@@ -553,8 +563,13 @@ let guarded workspace command =
   ]
 
 let shell workspace command =
-  let* arguments = guarded workspace command in
-  ran_in ~cwd:workspace.root "/bin/sh" (Array.of_list arguments)
+  match workspace.withheld with
+  | _ :: _ ->
+      Lwt.return
+        { out = "the host keeps files of the project private, so commands run only with --shell contained"; code = 126 }
+  | [] ->
+      let* arguments = guarded workspace command in
+      ran_in ~cwd:workspace.root "/bin/sh" (Array.of_list arguments)
 
 let bridged = 3128
 
@@ -803,15 +818,45 @@ let contained workspace staged command =
                              names)
                   in
                   let* () =
+                    let rec pruned path exceptions =
+                      let* stats = Lwt.catch (fun () -> Lwt.map Option.some (Lwt_unix.lstat path)) (fun _ -> Lwt.return None) in
+                      match (stats, exceptions) with
+                      | None, _ -> Lwt.return_unit
+                      | Some _, _ when List.mem [] exceptions -> Lwt.return_unit
+                      | Some { st_kind = S_DIR; _ }, _ :: _ ->
+                          let* names =
+                            Lwt.catch
+                              (fun () -> Lwt_stream.to_list (Lwt_unix.files_of_directory path))
+                              (fun _ -> Lwt.return [])
+                          in
+                          Lwt_list.iter_s
+                            (fun name ->
+                              match name with
+                              | "." | ".." -> Lwt.return_unit
+                              | _ ->
+                                  pruned (Filename.concat path name)
+                                    (List.filter_map
+                                       (function
+                                         | part :: rest
+                                           when String.equal (String.lowercase_ascii part) (String.lowercase_ascii name) ->
+                                             Some rest
+                                         | _ -> None)
+                                       exceptions))
+                            names
+                      | Some { st_kind = S_DIR | S_REG | S_CHR | S_BLK | S_LNK | S_FIFO | S_SOCK; _ }, _ ->
+                          Lwt.catch (fun () -> removed path) (fun _ -> Lwt.return_unit)
+                    in
                     Lwt_list.iter_s
-                      (fun ((hidden : Path.t), _) ->
+                      (fun ((hidden : Path.t), exceptions) ->
                         let* found = matching clone (String.split_on_char '/' (hidden :> string)) in
-                        Lwt_list.iter_s
-                          (fun path -> Lwt.catch (fun () -> removed path) (fun _ -> Lwt.return_unit))
-                          found)
-                      (List.filter
-                         (function _, Hidden -> true | _, (Readonly | Scratch) -> false)
-                         workspace.limits.mounts)
+                        Lwt_list.iter_s (fun path -> pruned path exceptions) found)
+                      (List.filter_map
+                         (function hidden, Hidden -> Some (hidden, []) | _, (Readonly | Scratch) -> None)
+                         workspace.limits.mounts
+                      @ List.map
+                          (fun { path; except } ->
+                            (path, List.map (fun (opened : Path.t) -> String.split_on_char '/' opened) except))
+                          workspace.withheld)
                   in
                   let* () =
                     let rec cleared directory =

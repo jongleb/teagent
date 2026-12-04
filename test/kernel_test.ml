@@ -878,6 +878,96 @@ let () =
                      | `Held -> String.starts_with ~prefix:"/widgets/" (change.path :> string)
                      | `Ambient -> not (String.starts_with ~prefix:"/" (change.path :> string)))
                    (Handler.Overlay.changes overlay)) );
+      ( "no tool reaches what the host withholds, and what it excepts stays usable",
+        fun () ->
+          let base = Unix.realpath (Filename.temp_dir "teagent-withheld" "") in
+          let inside = Filename.concat base in
+          List.iter
+            (fun (file, text) -> written (inside file) text)
+            [
+              (".teaide/team/secrets", "SECRET\n");
+              (".teaide/log/events.jsonl", "SECRET\n");
+              (".teaide/rulesx/s", "SECRET\n");
+              (".teaide/key.json", "SECRET\n");
+              (".teaide/rules/r.md", "OPEN\n");
+              (".teaide/threads/t.md", "OPEN\n");
+              (".teaide/workspace/W.elm", "OPEN\n");
+              (".teaide/settings.json", "OPEN\n");
+              ("src/a.txt", "PLAIN\n");
+            ];
+          Unix.symlink "../.teaide/team" (inside "src/link");
+          Unix.symlink "../.teaide/team/secrets" (inside "src/peek");
+          Unix.symlink "../team/secrets" (inside ".teaide/rules/back");
+          let os =
+            Os.withholding
+              [ { path = path ".teaide"; except = List.map path [ "rules"; "threads"; "workspace"; "settings.json" ] } ]
+              (Os.granted base ~net:[])
+          in
+          let table = Lang.Calls.handles (Os.table os) in
+          let program = Interp.load ~budget:(Total 1000) [] in
+          let done_ shell tool =
+            Lwt_main.run
+              (Handler.interpret (Kernel.Process.of_table table) (Handler.staged (Os.workspace os) shell) program
+                 Handler.Overlay.empty (Tool tool))
+          in
+          let shown = function
+            | Handler.Finished (Ok value) -> Value.to_elm value
+            | Finished (Error _) | Stopped _ | Reached _ -> ""
+          in
+          let snapshot () =
+            let rec files directory =
+              List.concat_map
+                (fun name ->
+                  let file = Filename.concat directory name in
+                  match ((Unix.lstat file).st_kind, List.mem file (List.map inside [ ".teaide/rules"; ".teaide/threads"; ".teaide/workspace"; ".teaide/settings.json" ])) with
+                  | _, true -> []
+                  | S_DIR, false -> (file, "") :: files file
+                  | S_REG, false -> [ (file, In_channel.with_open_text file In_channel.input_all) ]
+                  | (S_LNK | S_CHR | S_BLK | S_FIFO | S_SOCK), false -> [ (file, "link") ])
+                (List.sort String.compare (Array.to_list (Sys.readdir directory)))
+            in
+            files (inside ".teaide")
+          in
+          let walls = snapshot () in
+          let segment =
+            QCheck2.Gen.oneof_list
+              [ ".teaide"; ".TEAIDE"; ".TeaIde"; "team"; "TEAM"; "secrets"; "log"; "events.jsonl"; "rules"; "RULES";
+                "rulesx"; "s"; "r.md"; "back"; "threads"; "t.md"; "workspace"; "W.elm"; "settings.json";
+                "SETTINGS.JSON"; "key.json"; "src"; "link"; "peek"; "a.txt"; "new.txt"; "."; ".."; "*" ]
+          in
+          property "no tool reaches what the host withholds" ~count:500
+            ~print:(fun (kind, written) -> Printf.sprintf "%d %S" kind written)
+            QCheck2.Gen.(pair (int_bound 3) (map (String.concat "/") (list_size (int_range 1 4) segment)))
+            (fun (kind, written) ->
+              let tool : Value.tool =
+                match kind with
+                | 0 -> Read written
+                | 1 -> Write { path = written; content = "W\n" }
+                | 2 -> Edit { path = written; old = "SECRET"; new_ = "EDITED" }
+                | _ -> Grep { pattern = "."; glob = written }
+              in
+              let outcome, overlay = done_ Handler.Open tool in
+              let _committed : (unit, _) result =
+                Lwt_main.run (Tools.commit (Os.workspace os) (Handler.Overlay.changes overlay))
+              in
+              (not (holds "SECRET" (shown outcome))) && snapshot () = walls);
+          let opened =
+            List.map
+              (fun file -> shown (fst (done_ Handler.Open (Read file))))
+              [ ".teaide/rules/r.md"; ".TEAIDE/Threads/t.md"; ".teaide/workspace/W.elm"; ".teaide/settings.json" ]
+          in
+          let contained = shown (fst (done_ Handler.Contained (Shell "grep -r . . ; cat .teaide/team/secrets src/peek .teaide/rules/back"))) in
+          let open_ = shown (fst (done_ Handler.Open (Shell "cat .teaide/team/secrets"))) in
+          match
+            ( List.for_all (holds "OPEN") opened,
+              holds "SECRET" contained,
+              List.for_all (fun file -> holds file contained) [ "r.md"; "t.md"; "W.elm"; "settings.json"; "a.txt" ],
+              holds "contained" open_ )
+          with
+          | true, false, true, true -> ()
+          | _ ->
+              failwith
+                (Printf.sprintf "opened %s\ncontained %s\nopen %s" (String.concat " | " opened) contained open_) );
       ( "writing through a handle without write is refused before any effect",
         fun () ->
           let widgets = Kernel.Object.Under (Result.get_ok (Tools.Path.of_rooted "/widgets")) in

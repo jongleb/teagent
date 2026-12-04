@@ -34,6 +34,7 @@ type t = {
   skills : Lang.Skill.t list;
   saved : Lang.Skill.t list;
   rules : (Lang.Skill.t * Lang.t list) list;
+  withheld : Tools.withheld list;
 }
 
 let granted ?(apis = []) root ~net =
@@ -55,6 +56,7 @@ let granted ?(apis = []) root ~net =
     saved = [];
     rules = [];
     home = Granted;
+    withheld = [];
   }
 
 let taught skills os = { os with skills = os.skills @ skills }
@@ -345,7 +347,7 @@ let workspace os =
       seconds = os.allows.seconds;
       apis = os.allows.apis;
     }
-    (Tools.binding os.roots (Tools.at os.root))
+    (Tools.withholding os.withheld (Tools.binding os.roots (Tools.at os.root)))
 
 let moved directory os =
   let apart one other =
@@ -459,6 +461,8 @@ let granting handles os =
            (Lang.compile (table handed)
               "module Main exposing (main)\n\nimport Agent exposing (Task, succeed)\n\n\nmain : Task Never ()\nmain =\n    succeed ()\n")))
 
+let withholding withheld os = { os with withheld = os.withheld @ withheld }
+
 let keeping names os =
   narrowing
     (fun allows -> { allows with handles = List.filter (fun (name, _) -> List.mem name names) allows.handles })
@@ -511,6 +515,9 @@ let within ~parent os =
         | true -> None
         | false -> Some "it calls APIs the parent does not");
         (match prefixed parent.rules os.rules with true -> None | false -> Some "it drops rules of the parent");
+        (match List.for_all (fun kept -> List.mem kept os.withheld) parent.withheld with
+        | true -> None
+        | false -> Some "it reaches files the parent's host keeps private");
         (match
            List.filter_map
              (fun (name, handle) ->

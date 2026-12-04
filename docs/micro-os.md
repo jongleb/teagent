@@ -291,6 +291,14 @@ in a root too; and mounts take rooted paths, so the host's private files in a ro
 (R-T140) are `Hidden` mounts such as `/widgets/private`, compared in lowercase after the links
 are resolved. A contained shell cannot read a root.
 
+The host's own state in the project, such as TeaIDE's `.teaide/`, is withheld rather than mounted
+(R-T140): `Os.withholding [ { path = ".teaide"; except = [ "rules"; "threads"; "workspace" ] } ]`.
+A withheld path is `Hidden` to every tool, compared in lowercase after the links are resolved, but
+the paths under it in `except` are not, which a `Hidden` mount cannot say because the strictest
+mount holds. The contained shell's copy keeps only the excepted paths, an open shell refuses to
+run while anything is withheld, and a child OS must withhold everything its parent does. Programs
+never see the list: it is the host's, not a mount they can narrow.
+
 Only handles reach roots. Every plain call goes through `Kernel.Table.ambient` first, which
 refuses a path in a bound root, so `read "/widgets/a.elm"` fails with `Denied` and reaches nothing.
 A `merge` may take a child's change in a root only if the OS holds a handle with `write` on it,

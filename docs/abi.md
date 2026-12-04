@@ -241,7 +241,9 @@ shown apart (`held`), and only the person can allow them; the rest are approved 
 `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `.continue/` (other agents).
 No path may contain `.git`, `.claude`, `.codex`, `.cursor`, `.mcp.json`, `.teagent`, `.envrc` or
 `.vscode` at any depth. A file named `.env` or `.env.*`, at any depth, is hidden as if mounted
-`hidden`, except names ending in `.example`, `.sample`, `.template` or `.dist`.
+`hidden`, except names ending in `.example`, `.sample`, `.template` or `.dist`. Paths the host
+withholds (`Os.withholding`) are hidden the same way, but for the paths it excepts under them;
+while any are withheld, `--shell open` answers code 126.
 
 A replay answers each call from the log at the journal's place among the boot layers, in log
 order. The first call that differs from the log ends the replay; from there the session runs

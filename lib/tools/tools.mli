@@ -47,9 +47,13 @@ module Root : sig
   val path : t -> Path.t
 end
 
+(** A path of the host's own state that no tool reaches, but for the paths under it in [except]. *)
+type withheld = { path : Path.t; except : Path.t list  (** Each relative to [path]. *) }
+
 val at : string -> t
 val rooted : t -> name:string -> string -> (Root.t, string) result
 val binding : Root.t list -> t -> t
+val withholding : withheld list -> t -> t
 val limited : limits -> t -> t
 val mounting : (Path.t * mount) list -> t -> t
 val mounted : t -> Path.t -> mount option

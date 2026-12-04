@@ -75,6 +75,10 @@ let () = Job.kill maker "Stopped by the person"
   granted in that directory from scratch, or moved from another one, is not. The directory must
   exist and overlap no root the OS binds. A session under the child works in the worktree, and
   its steps and commands are charged to the goal's job as they happen.
+- The host's private state is withheld from the root job's OS (R-T140):
+  `Os.withholding [ { path = path ".teaide"; except = List.map path [ "rules"; "threads"; "workspace" ] } ] os`.
+  No tool reads, writes or greps a withheld path, through any link or spelling, the contained
+  shell's copy lacks it, and every child job must withhold it too.
 - The session uses the job's OS in place of `world.os`. It charges interpreter steps and each
   shell command to the job.
 - Tokens are the model server's to charge. `Server.Model.served ~longest turn` wraps the host's

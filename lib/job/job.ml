@@ -86,9 +86,9 @@ let ended job = job.ended
 let used job counted = Option.value ~default:0 (List.assoc_opt counted job.spent)
 
 let charge job counted amount =
-  match Lwt.is_sleeping job.ended with
-  | false -> ()
-  | true ->
+  match (Lwt.is_sleeping job.ended, amount < 0) with
+  | false, false -> ()
+  | true, _ | false, true ->
       List.iter
         (fun charged ->
           let total = used charged counted + amount in
@@ -120,14 +120,15 @@ let donated giver (quota : Quota.t) =
       giver.below <- gift :: giver.below;
       Ok gift
 
-type held = { job : t; counted : counted; amount : int }
+type settlement = Holding | Settled
+type held = { job : t; counted : counted; amount : int; mutable settlement : settlement }
 
 let hold job counted ~least ~most =
   match (Lwt.state job.ended, min most (left job counted)) with
   | Return ending, _ -> Error ending
   | (Sleep | Fail _), amount when amount >= least ->
       charge job counted amount;
-      Ok { job; counted; amount }
+      Ok { job; counted; amount; settlement = Holding }
   | (Sleep | Fail _), _ ->
       finished job (ran_out job counted);
       Error (ran_out job counted)
@@ -156,7 +157,12 @@ let recalled job (tool : Value.tool) =
       | None -> Answered (Error (V_string "the journal has no such call here")))
 
 let held hold = hold.amount
-let spend hold used = charge hold.job hold.counted (used - hold.amount)
+let spend hold used =
+  match hold.settlement with
+  | Settled -> ()
+  | Holding ->
+      hold.settlement <- Settled;
+      charge hold.job hold.counted (used - hold.amount)
 
 let explained = function
   | Killed reason -> reason

@@ -104,53 +104,62 @@ module Model = struct
                  | Error (V_record [ ("refusal", V_string problem) ]) -> Error (`Llm (Llm.Refusal problem))
                  | Error (V_record [ ("unreadable", V_string problem) ]) -> Error (`Llm (Llm.Unreadable problem))
                  | Ok _ | Error _ -> Error (`Llm (Llm.Unreadable "the journal's entry for this turn is not a reply"))))
-        | Live -> (
-            let* outcome =
-              Lwt.pick
-                [
-                  Lwt.map
-                    (fun replied -> `Replied replied)
-                    (Lwt.catch
-                       (fun () -> model.answer ~system ~limit:(Job.held held - estimate) messages)
-                       (function
-                         | Lwt.Canceled as stop -> Lwt.reraise stop
-                         | problem ->
-                             Lwt.return
-                               (Error (`Llm (Llm.Transport ("the model server failed: " ^ Printexc.to_string problem))))));
-                  Lwt.map (fun ending -> `Ended ending) (Lwt.no_cancel (Job.ended job));
-                ]
-            in
-            match outcome with
-            | `Replied replied ->
-                let+ () =
-                  Job.logged job
-                    (Performed
-                       {
-                         tool;
-                         result =
-                           (match replied with
-                           | Ok (reply : Llm.reply) ->
-                               Ok
-                                 (V_record
-                                    [
-                                      ("cached", V_number (Float.of_int reply.usage.cached));
-                                      ("input", V_number (Float.of_int reply.usage.input));
-                                      ("output", V_number (Float.of_int reply.usage.output));
-                                      ("text", V_string reply.text);
-                                      ("written", V_number (Float.of_int reply.usage.written));
-                                    ])
-                           | Error (`Llm (Status { code; body })) ->
-                               Error (V_record [ ("body", V_string body); ("code", V_number (Float.of_int code)) ])
-                           | Error (`Llm (Transport problem)) -> Error (V_record [ ("transport", V_string problem) ])
-                           | Error (`Llm (Refusal problem)) -> Error (V_record [ ("refusal", V_string problem) ])
-                           | Error (`Llm (Unreadable problem)) -> Error (V_record [ ("unreadable", V_string problem) ]));
-                         staged = [];
-                       })
+        | Live ->
+            Lwt.catch
+              (fun () ->
+                let* outcome =
+                  Lwt.pick
+                    [
+                      Lwt.map
+                        (fun replied -> `Replied replied)
+                        (Lwt.catch
+                           (fun () -> model.answer ~system ~limit:(Job.held held - estimate) messages)
+                           (function
+                             | Lwt.Canceled as stop -> Lwt.reraise stop
+                             | problem ->
+                                 Lwt.return
+                                   (Error (`Llm (Llm.Transport ("the model server failed: " ^ Printexc.to_string problem))))));
+                      Lwt.map (fun ending -> `Ended ending) (Lwt.no_cancel (Job.ended job));
+                    ]
                 in
-                settled (Result.map_error (fun (`Llm problem) -> `Llm problem) replied)
-            | `Ended ending ->
-                let+ () = Job.logged job (Killed (Job.explained ending)) in
-                settled (Error (stopped ending))))
+                match outcome with
+                | `Replied replied ->
+                    let result = settled (Result.map_error (fun (`Llm problem) -> `Llm problem) replied) in
+                    let+ () =
+                      Job.logged job
+                        (Performed
+                           {
+                             tool;
+                             result =
+                               (match replied with
+                               | Ok (reply : Llm.reply) ->
+                                   Ok
+                                     (V_record
+                                        [
+                                          ("cached", V_number (Float.of_int reply.usage.cached));
+                                          ("input", V_number (Float.of_int reply.usage.input));
+                                          ("output", V_number (Float.of_int reply.usage.output));
+                                          ("text", V_string reply.text);
+                                          ("written", V_number (Float.of_int reply.usage.written));
+                                        ])
+                               | Error (`Llm (Status { code; body })) ->
+                                   Error (V_record [ ("body", V_string body); ("code", V_number (Float.of_int code)) ])
+                               | Error (`Llm (Transport problem)) -> Error (V_record [ ("transport", V_string problem) ])
+                               | Error (`Llm (Refusal problem)) -> Error (V_record [ ("refusal", V_string problem) ])
+                               | Error (`Llm (Unreadable problem)) -> Error (V_record [ ("unreadable", V_string problem) ]));
+                             staged = [];
+                           })
+                    in
+                    result
+                | `Ended ending ->
+                    let result = settled (Error (stopped ending)) in
+                    let+ () = Job.logged job (Killed (Job.explained ending)) in
+                    result)
+              (function
+                | Lwt.Canceled as stop ->
+                    Job.spend held 0;
+                    Lwt.reraise stop
+                | problem -> Lwt.reraise problem))
 
   let asking model job ~system messages =
     let* turned = turn model job ~system messages in

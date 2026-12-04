@@ -103,6 +103,10 @@ let () = Job.kill maker "Stopped by the person"
   as a planner's: it returns `Error (`Killed reason)` when the job ends before the reply. Given a
   donation (`Job.donated job quota`) in place of the job, the turn is charged to the job, and one
   that does not fit the donation returns `Error (`Exhausted Tokens)` and leaves the job running.
+- A turn settles what it held exactly once (R-T172). A reply charges what it used, a failure
+  nothing; so does a turn whose promise the caller cancels, and one the job's kill ended: the
+  refund reaches every job above even when the job itself has ended. A turn cancelled while its
+  journal entry is being written keeps the charge of the reply it already had.
 - A job ends when it is killed, when it or a job above it goes past a quota (`Spent Steps`,
   `Spent Tokens`, `Spent Shells`), or when its seconds run out (`Overtime`, timed by `clock`).
   Its whole subtree ends with it, and `Job.ended` resolves for each of them.

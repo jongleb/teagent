@@ -1205,6 +1205,32 @@ let () =
                   donation < 53 && Job.left giver Tokens = 10_000 && Lwt.state (Job.ended giver) = Sleep
                   && Lwt.state (Job.ended gift) = Return (Exhausted Tokens)
               | Error _ -> false) );
+      ( "a turn cancelled, killed or cut while it logs gives back what it held, all the way up",
+        fun () ->
+          property "a turn cancelled, killed or cut while it logs gives back what it held, all the way up" ~count:60
+            QCheck2.Gen.(pair (oneof_list [ `Cancelled; `Killed; `Logging ]) (int_range 1 200))
+            (fun (how, output) ->
+              let os = Os.granted "/w" ~net:[] in
+              let tokens amount = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:amount ~seconds:60 ~shells:5) in
+              let goal = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept os (tokens 10_000) in
+              let write _ = match how with `Logging -> fst (Lwt.task ()) | `Cancelled | `Killed -> Lwt.return_unit in
+              let agent = Result.get_ok (Job.child goal ~journal:(Job.Journal.kept write) os (tokens 5_000)) in
+              let model =
+                Server.Model.served ~longest:200 (fun ~system:_ ~limit _ ->
+                    match how with
+                    | `Logging -> Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 51; output = min output limit } })
+                    | `Cancelled | `Killed -> fst (Lwt.task ()))
+              in
+              let turn = Server.Model.turn model agent ~system:(String.make 100 's') [ { Llm.role = User; text = "go" } ] in
+              let held = Job.left goal Tokens in
+              (match how with `Killed -> Job.kill agent "Stop" | `Cancelled | `Logging -> Lwt.cancel turn);
+              let ended = Lwt_main.run (Lwt.catch (fun () -> Lwt.map (fun _ -> `Settled) turn) (fun _ -> Lwt.return `Raised)) in
+              held < 10_000
+              &&
+              match (how, ended) with
+              | `Cancelled, `Raised | `Killed, `Settled -> Job.left goal Tokens = 10_000
+              | `Logging, `Raised -> Job.left goal Tokens = 10_000 - 51 - output
+              | _ -> false) );
       ( "a failing server reaches the program as a value and restarts as its policy says",
         fun () ->
           property "a failing server reaches the program as a value and restarts as its policy says"

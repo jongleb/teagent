@@ -728,14 +728,70 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
               arguments =
                 [
                   V_string source;
-                  around
-                    (Map { callback; task = Tool (Call { name = "listen." ^ source; argument = V_unit }) });
+                  around (Tool (Call { name = "listen." ^ source; argument = V_unit }));
+                  V_closure
+                    {
+                      home = callback.home;
+                      parameters = [ "dispatch"; "raw" ];
+                      scope = Value.Scope.add "callback" (Value.V_closure callback) Value.Scope.empty;
+                      recursion = Anonymous;
+                      body =
+                        T_let
+                          {
+                            name = "%message";
+                            bind = B_call_closure { callee = A_var "callback"; arguments = [ A_var "raw" ] };
+                            body =
+                              T_let
+                                {
+                                  name = "%dispatched";
+                                  bind = B_call_closure { callee = A_var "dispatch"; arguments = [ A_var "%message" ] };
+                                  body = T_return (A_var "%dispatched");
+                                };
+                          };
+                    };
                 ];
             }
       | _ -> stuck ("a Live kernel with the wrong arguments: " ^ Data.Name.to_string name))
   | B_kernel { kernel = Platform { name; _ }; arguments } -> (
-      match Lang.Json.of_name name with
-      | Some kernel -> (
+      match (Lang.Js_array.of_name name, Lang.Json.of_name name) with
+      | Some array, _ -> (
+      let found = List.map (fun argument -> Value.plain (atom program ~home scope argument)) arguments in
+      let built items =
+        made program (8 * List.length items);
+        Value.V_list items
+      in
+      let index number = Float.to_int number in
+      Value.labelled (List.concat_map fst found)
+      @@
+      match (array, List.map snd found) with
+      | Empty, [] -> V_list []
+      | Singleton, [ item ] -> built [ item ]
+      | Length, [ V_list items ] -> V_number (Float.of_int (List.length items))
+      | Initialize, [ V_number length; V_number offset; callback ] ->
+          built (List.init (max 0 (index length)) (fun at -> called program callback [ V_number (offset +. Float.of_int at) ]))
+      | Initialize_from_list, [ V_number most; V_list items ] ->
+          let taken = List.filteri (fun at _ -> at < index most) items in
+          V_tuple [ built taken; V_list (List.filteri (fun at _ -> at >= index most) items) ]
+      | Unsafe_get, [ V_number at; V_list items ] -> (
+          match List.nth_opt items (index at) with Some item -> item | None -> crashed "an array index out of range")
+      | Unsafe_set, [ V_number at; item; V_list items ] ->
+          built (List.mapi (fun place old -> match place = index at with true -> item | false -> old) items)
+      | Push, [ item; V_list items ] -> built (items @ [ item ])
+      | Foldl, [ callback; start; V_list items ] ->
+          List.fold_left (fun total item -> called program callback [ item; total ]) start items
+      | Foldr, [ callback; start; V_list items ] ->
+          List.fold_right (fun item total -> called program callback [ item; total ]) items start
+      | Map, [ callback; V_list items ] -> built (List.map (fun item -> called program callback [ item ]) items)
+      | Indexed_map, [ callback; V_number offset; V_list items ] ->
+          built (List.mapi (fun at item -> called program callback [ V_number (offset +. Float.of_int at); item ]) items)
+      | Slice, [ V_number from; V_number until; V_list items ] ->
+          let length = List.length items in
+          let placed at = match index at with at when at < 0 -> max 0 (length + at) | at -> min length at in
+          built (List.filteri (fun at _ -> at >= placed from && at < placed until) items)
+      | Append_n, [ V_number most; V_list into; V_list items ] ->
+          built (into @ List.filteri (fun at _ -> List.length into + at < index most) items)
+      | _ -> stuck ("an array kernel with the wrong arguments: " ^ Data.Name.to_string name))
+      | None, Some kernel -> (
           let found =
             List.map (fun argument -> Value.plain (atom program ~home scope argument)) arguments
           in
@@ -793,6 +849,11 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
               worked program (List.length items / 8);
               V_json (`List (items @ [ item ]))
           | Empty_object, [] -> V_json (`Assoc [])
+          | Keys, [ V_json (`Assoc fields) ] -> V_list (List.map (fun (key, _) -> Value.V_string key) fields)
+          | Problem, [ V_string text ] -> (
+              match Yojson.Safe.from_string text with
+              | _ -> V_string ""
+              | exception Yojson.Json_error reason -> V_string reason)
           | With_field, [ V_string label; V_json json; V_json (`Assoc fields) ] ->
               worked program (List.length fields / 8);
               V_json
@@ -806,10 +867,10 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
                       (List.assoc_opt label fields)))
           | ( ( Is_string | Is_bool | Is_number | Is_int | Is_null | Is_array | Is_object | Has_field
               | Unsafe_field | Length | Unsafe_index | Identity | Stringify | Is_valid | Unsafe_parse
-              | Empty_array | Pushed | Empty_object | With_field ),
+              | Empty_array | Pushed | Empty_object | With_field | Keys | Problem ),
               _ ) ->
               stuck ("a JSON kernel with the wrong arguments: " ^ Data.Name.to_string name))
-      | None -> (
+      | None, None -> (
       let field label fields =
         match List.assoc_opt label fields with
         | Some (Value.V_string text) -> text

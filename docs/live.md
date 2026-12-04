@@ -105,7 +105,12 @@ canvas was first drawn, set by the shell on every frame, so an animation needs n
 On the host, `Canvas.of_value` parses the canvas in a view into `Canvas.t`, refusing a mesh whose
 attributes disagree on the vertex count, a part of a vertex, a size outside 1 to 4, a `mat4`
 without 16 floats, a name that is not GLSL, a name used twice, an empty shader or a number that
-is not finite. `Canvas.to_json` is what the display channel carries and `Canvas.of_json` reads it
+is not finite. The shaders are checked as strictly as a compiled `WebGL.entity`, with Dartea's
+`Dartea.Glsl`: each must parse (the error is the compiler's own `SHADER PROBLEM` report), the pair
+must link (no attribute in the fragment shader, no varying in one shader alone, varyings and
+uniforms of one type in both), and every mesh must give each attribute the program reads with its
+type (size 1 to 4 is `float` to `vec4`) and the uniforms every one it reads (`Time` is a
+`float`). `Canvas.to_json` is what the display channel carries and `Canvas.of_json` reads it
 back unchanged. `pointer` is the `Wire` path from the canvas to its handler: the shell sends it
 with `Canvas.pointer Down ~x ~y` as the argument, and `Live.message` turns it into the message.
 Shaders and meshes are part of the view, so they count against the program's space (R-T141): a

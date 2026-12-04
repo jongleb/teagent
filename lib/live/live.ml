@@ -24,16 +24,16 @@ let applied program (callee : Value.t) arguments =
           Result.bind (function_of "a call" callee) (fun closure -> Interp.apply program closure argument)))
     (Ok callee) arguments
 
+let identity : Value.closure =
+  {
+    home = "Basics";
+    parameters = [ "value" ];
+    scope = Value.Scope.empty;
+    body = Ir.Ast.T_return (A_var "value");
+    recursion = Anonymous;
+  }
+
 let task_of program what (held : Value.t) =
-  let identity : Value.closure =
-    {
-      home = "Basics";
-      parameters = [ "value" ];
-      scope = Value.Scope.empty;
-      body = Ir.Ast.T_return (A_var "value");
-      recursion = Anonymous;
-    }
-  in
   Result.bind
     (match plain held with
     | V_task _ as task -> Ok task
@@ -116,12 +116,17 @@ let listening live =
                     Result.map (fun more -> listened @ more) (found subscription)))
               (Ok []) subscriptions
         | other -> Error (`Live ("a Sub.batch of " ^ Value.to_elm other)))
-    | V_constr { constructor = { module_name = "Platform.Sub"; name = "Listen" }; arguments = [ key; watch ] }
+    | V_constr { constructor = { module_name = "Platform.Sub"; name = "Listen" }; arguments = [ key; start; deliver ] }
       -> (
-        match plain key with
-        | V_string source ->
-            Result.map (fun task -> [ { source; task } ]) (task_of live.program "a subscription" watch)
-        | other -> Error (`Live ("a subscription keyed by " ^ Value.to_elm other)))
+        match (plain key, plain deliver) with
+        | V_string source, V_closure deliver ->
+            Result.bind (task_of live.program "a subscription" start) (fun task ->
+                Result.bind (Interp.apply live.program deliver (V_closure identity)) (fun tagger ->
+                    match plain tagger with
+                    | V_closure callback -> Ok [ { source; task = Map { callback; task } } ]
+                    | other -> Error (`Live ("a subscription delivers through " ^ Value.to_elm other))))
+        | V_string _, other -> Error (`Live ("a subscription delivers through " ^ Value.to_elm other))
+        | other, _ -> Error (`Live ("a subscription keyed by " ^ Value.to_elm other)))
     | other -> Error (`Live ("not a Sub: " ^ Value.to_elm other))
   in
   traced "live.listen" live.program (fun () ->

@@ -59,6 +59,29 @@ module Json : sig
     | Pushed
     | Empty_object
     | With_field
+    | Keys
+    | Problem
+
+  val of_name : Data.Name.t -> t option
+end
+
+(** A kernel of [Elm.JsArray], the arrays [Array] is built from; the interpreter holds one as a list. *)
+module Js_array : sig
+  type t =
+    | Empty
+    | Singleton
+    | Length
+    | Initialize
+    | Initialize_from_list
+    | Unsafe_get
+    | Unsafe_set
+    | Push
+    | Foldl
+    | Foldr
+    | Map
+    | Indexed_map
+    | Slice
+    | Append_n
 
   val of_name : Data.Name.t -> t option
 end

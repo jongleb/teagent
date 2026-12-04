@@ -2317,23 +2317,45 @@ let () =
                 return Canvas.Time;
               ]
           in
-          let mesh =
+          let mesh sizes =
             int_bound 4 >>= fun vertices ->
             pair
               (oneof_list Canvas.[ Triangles; Triangle_strip; Triangle_fan; Lines; Line_strip; Points ])
-              (int_range 1 3 >>= fun count ->
-               flatten_list
-                 (List.init count (fun index ->
-                      int_range 1 4 >>= fun size ->
-                      map (fun data -> ("a" ^ string_of_int index, size, data)) (list_size (return (vertices * size)) float))))
+              (flatten_list
+                 (List.mapi
+                    (fun index size ->
+                      map (fun data -> ("a" ^ string_of_int index, size, data)) (list_size (return (vertices * size)) float))
+                    sizes))
+          in
+          let glsl : Canvas.uniform -> string = function
+            | Float _ | Time -> "float"
+            | Vec2 _ -> "vec2"
+            | Vec3 _ -> "vec3"
+            | Vec4 _ -> "vec4"
+            | Mat4 _ -> "mat4"
+          in
+          let shaders sizes uniforms =
+            ( String.concat " "
+                (List.mapi (fun index size -> Printf.sprintf "attribute %s a%d;" (List.nth [ "float"; "vec2"; "vec3"; "vec4" ] (size - 1)) index) sizes
+                @ List.map (fun (name, value) -> Printf.sprintf "uniform %s %s;" (glsl value) name) uniforms
+                @ [ "void main () { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }" ]),
+              "precision mediump float; void main () { gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0); }" )
+          in
+          let laid least =
+            list_size (int_range 1 3) (int_range 1 4) >>= fun sizes ->
+            map2
+              (fun meshes uniforms -> (sizes, meshes, List.mapi (fun index value -> ("u" ^ string_of_int index, value)) uniforms))
+              (list_size (int_range least 3) (mesh sizes))
+              (list_size (int_range least 3) uniform)
           in
           let picture =
             oneof
               [
                 map
-                  (fun ((vertex, fragment), meshes, uniforms) ->
-                    `Gl (vertex, fragment, meshes, List.mapi (fun index value -> ("u" ^ string_of_int index, value)) uniforms))
-                  (triple (pair words words) (list_size (int_bound 3) mesh) (list_size (int_bound 3) uniform));
+                  (fun (sizes, meshes, uniforms) ->
+                    let vertex, fragment = shaders sizes uniforms in
+                    `Gl (vertex, fragment, meshes, uniforms))
+                  (laid 0);
                 map (fun shapes -> `Drawn shapes) (list_size (int_bound 5) shape);
               ]
           in
@@ -2363,11 +2385,39 @@ let () =
                                  | _ -> false)
                              | Error _ -> false)
                            canvas.pointer));
-          let broken =
-            (12, 12, `Gl ("v", "f", [ (Canvas.Triangles, [ ("a0", 2, [ 1.; 2.; 3. ]) ]) ], []), `Still)
-          and uneven =
-            (12, 12, `Gl ("v", "f", [ (Canvas.Lines, [ ("a0", 1, [ 1.; 2. ]); ("a1", 2, [ 1.; 2. ]) ]) ], []), `Still)
-          and huge = (12, 12, `Gl ("v", "f", [ (Canvas.Points, [ ("a0", 1, List.init 2000 Float.of_int) ]) ], []), `Still) in
+          property "a GL canvas whose shaders do not parse, do not link, or want what its meshes and uniforms do not give is refused"
+            ~count:60
+            ~print:(fun described -> source described)
+            (map2
+               (fun (sizes, meshes, uniforms) flaw ->
+                 let declared =
+                   match (flaw, uniforms) with
+                   | `Retyped, (name, value) :: rest ->
+                       (name, match glsl value with "float" -> Canvas.Vec3 (0., 0., 0.) | _ -> Canvas.Float 0.) :: rest
+                   | (`Retyped | `Unparsed | `Wanted | `Alone), _ -> uniforms
+                 in
+                 let vertex, fragment = shaders sizes declared in
+                 let vertex =
+                   match flaw with
+                   | `Unparsed -> "void main ( {"
+                   | `Wanted -> "attribute vec2 wanted; " ^ vertex
+                   | `Alone -> "varying vec2 alone; " ^ vertex
+                   | `Retyped -> vertex
+                 in
+                 (1, 1, `Gl (vertex, fragment, meshes, uniforms), `Still))
+               (laid 1)
+               (oneof_list [ `Unparsed; `Wanted; `Alone; `Retyped ]))
+            (fun described ->
+              match drawn described with
+              | Ok (_, view) -> Result.is_error (Canvas.of_value view)
+              | Error _ -> false);
+          let linked sizes meshes =
+            let vertex, fragment = shaders sizes [] in
+            (12, 12, `Gl (vertex, fragment, meshes, []), `Still)
+          in
+          let broken = linked [ 2 ] [ (Canvas.Triangles, [ ("a0", 2, [ 1.; 2.; 3. ]) ]) ]
+          and uneven = linked [ 1; 2 ] [ (Canvas.Lines, [ ("a0", 1, [ 1.; 2. ]); ("a1", 2, [ 1.; 2. ]) ]) ]
+          and huge = linked [ 1 ] [ (Canvas.Points, [ ("a0", 1, List.init 2000 Float.of_int) ]) ] in
           match
             ( Result.map (fun (_, view) -> Canvas.of_value view) (drawn broken),
               Result.map (fun (_, view) -> Canvas.of_value view) (drawn uneven),
@@ -2375,6 +2425,38 @@ let () =
           with
           | Ok (Error _), Ok (Error _), Error (`Interp (Interp.Too_large _)) -> ()
           | _ -> failwith "a canvas with a broken mesh was taken, or one past its space was drawn" );
+      ( "an Array behaves as the list it stands for, across its 32-wide nodes",
+        fun () ->
+          let os = Os.granted (fresh ()) ~net:[] in
+          let open QCheck2.Gen in
+          let small = int_range (-5) 120 in
+          property "an Array behaves as the list it stands for, across its 32-wide nodes" ~count:60
+            ~print:(fun ((xs, ys), (p, i, v), (a, b)) ->
+              Printf.sprintf "xs=%d ys=%d p=%d i=%d v=%d a=%d b=%d" (List.length xs) (List.length ys) p i v a b)
+            (triple
+               (pair (list_size (int_bound 100) nat_small) (list_size (int_bound 40) nat_small))
+               (triple nat_small small nat_small) (pair small small))
+            (fun ((xs, ys), (p, i, v), (a, b)) ->
+              let listed numbers = "[" ^ String.concat ", " (List.map string_of_int numbers) ^ "]" in
+              let negated number = match number < 0 with true -> Printf.sprintf "(%d)" number | false -> string_of_int number in
+              let source =
+                Printf.sprintf
+                  "module Main exposing (main)\n\nimport Agent exposing (..)\nimport Array\n\n\n\
+                   main : Task IoErr (List Int)\nmain =\n    succeed\n        (Array.fromList %s\n\
+                  \            |> Array.push %d\n            |> Array.set %s %d\n            |> Array.slice %s %s\n\
+                  \            |> Array.append (Array.fromList %s)\n            |> Array.indexedMap (\\at x -> at * 1000 + x)\n\
+                  \            |> Array.toList\n        )\n"
+                  (listed xs) p (negated i) v (negated a) (negated b) (listed ys)
+              in
+              let pushed = xs @ [ p ] in
+              let set = List.mapi (fun at x -> match at = i with true -> v | false -> x) pushed in
+              let length = List.length set in
+              let placed at = match at < 0 with true -> max 0 (length + at) | false -> min length at in
+              let sliced = List.filteri (fun at _ -> at >= placed a && at < placed b) set in
+              let expected = List.mapi (fun at x -> Value.V_number (Float.of_int ((at * 1000) + x))) (ys @ sliced) in
+              match ran os source with
+              | Ok (Ok (Run.Finished (Ok (V_list got)), _)) -> got = expected
+              | _ -> false) );
       ( "every image in a result is lifted out in order, and putting them back gives the result",
         fun () ->
           let open QCheck2.Gen in

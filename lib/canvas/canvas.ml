@@ -96,8 +96,47 @@ let uniformed name uniform =
 let pictured picture =
   match picture with
   | Gl { vertex = ""; _ } | Gl { fragment = ""; _ } -> Error "a shader with no source"
-  | Gl { uniforms; _ } ->
-      Result.map (fun _ -> picture) (once "uniform" (List.map fst uniforms))
+  | Gl { vertex; fragment; meshes; uniforms } ->
+      let linked =
+        Result.bind (Dartea.Glsl.parse ~file:"vertex" vertex) (fun vertex ->
+            Result.bind (Dartea.Glsl.parse ~file:"fragment" fragment) (fun fragment ->
+                Result.map_error
+                  (fun mismatches -> String.concat "\n" (List.map Dartea.Glsl.mismatch_text mismatches))
+                  (Dartea.Glsl.link ~vertex ~fragment)))
+      in
+      let given =
+        List.map
+          (fun (name, uniform) ->
+            ( name,
+              match uniform with
+              | Float _ | Time -> Data.Shader.Float
+              | Vec2 _ -> Vec2
+              | Vec3 _ -> Vec3
+              | Vec4 _ -> Vec4
+              | Mat4 _ -> Mat4 ))
+          uniforms
+      in
+      Result.bind (once "uniform" (List.map fst uniforms)) (fun _ ->
+          Result.bind linked (fun program ->
+              Result.map
+                (fun _ -> picture)
+                (all
+                   (fun mesh ->
+                     Result.map_error
+                       (fun gaps -> String.concat "\n" (List.map Dartea.Glsl.gap_text gaps))
+                       (Dartea.Glsl.entity program
+                          ~attributes:
+                            (List.map
+                               (fun attribute ->
+                                 ( attribute.name,
+                                   match attribute.size with
+                                   | 1 -> Data.Shader.Float
+                                   | 2 -> Vec2
+                                   | 3 -> Vec3
+                                   | _ -> Vec4 ))
+                               mesh.attributes)
+                          ~uniforms:given))
+                   meshes)))
   | Drawn _ -> Ok picture
 
 let of_value value =

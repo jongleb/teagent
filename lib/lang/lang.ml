@@ -25,6 +25,8 @@ module Json = struct
     | Pushed
     | Empty_object
     | With_field
+    | Keys
+    | Problem
 
   let found (name : Data.Name.t) =
     match name with
@@ -50,6 +52,50 @@ module Json = struct
             ("pushed", (Pushed, 2));
             ("emptyObject", (Empty_object, 0));
             ("withField", (With_field, 3));
+            ("keys", (Keys, 1));
+            ("problem", (Problem, 1));
+          ]
+    | Global _ | Local _ -> None
+
+  let of_name name = Option.map fst (found name)
+end
+
+module Js_array = struct
+  type t =
+    | Empty
+    | Singleton
+    | Length
+    | Initialize
+    | Initialize_from_list
+    | Unsafe_get
+    | Unsafe_set
+    | Push
+    | Foldl
+    | Foldr
+    | Map
+    | Indexed_map
+    | Slice
+    | Append_n
+
+  let found (name : Data.Name.t) =
+    match name with
+    | Global { module_name = "JsArray"; exported_name } ->
+        List.assoc_opt exported_name
+          [
+            ("empty", (Empty, 0));
+            ("singleton", (Singleton, 1));
+            ("length", (Length, 1));
+            ("initialize", (Initialize, 3));
+            ("initializeFromList", (Initialize_from_list, 2));
+            ("unsafeGet", (Unsafe_get, 2));
+            ("unsafeSet", (Unsafe_set, 3));
+            ("push", (Push, 2));
+            ("foldl", (Foldl, 3));
+            ("foldr", (Foldr, 3));
+            ("map", (Map, 2));
+            ("indexedMap", (Indexed_map, 3));
+            ("slice", (Slice, 3));
+            ("appendN", (Append_n, 3));
           ]
     | Global _ | Local _ -> None
 
@@ -71,11 +117,11 @@ module Compiler = Dartea.Compiler.Make (struct
   let runtime_modules _ = []
 
   let platform_kernel name =
-    match (Data.Kernel.agent_of_name name, Json.found name, Live.of_name name) with
-    | Some kernel, _, _ -> Some (Data.Kernel.agent_arity kernel)
-    | None, Some (_, arity), _ -> Some arity
-    | None, None, Some (Perform | Listen) -> Some 2
-    | None, None, None -> None
+    match (Data.Kernel.agent_of_name name, Json.found name, Js_array.found name, Live.of_name name) with
+    | Some kernel, _, _, _ -> Some (Data.Kernel.agent_arity kernel)
+    | None, Some (_, arity), _, _ | None, None, Some (_, arity), _ -> Some arity
+    | None, None, None, Some (Perform | Listen) -> Some 2
+    | None, None, None, None -> None
 
   let through _ = None
 

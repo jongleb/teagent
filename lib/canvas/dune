@@ -1,4 +1,4 @@
 (library
  (name canvas)
  (public_name teagent.canvas)
- (libraries value wire yojson))
+ (libraries dartea dartea.data value wire yojson))

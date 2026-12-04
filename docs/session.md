@@ -125,6 +125,25 @@ let () = Job.kill maker "Stopped by the person"
 
 `Session.solve ~cancelled` is unchanged: it runs under a root job of its own with no limits.
 
+## Space and manifests
+
+A host that runs programs it did not write gives each one a space and a ceiling (R-T141):
+
+```ocaml
+let program = Interp.load ~budget:(Each 5_000_000) ~space:(64 * 1024 * 1024) modules in
+let handler =
+  Handler.ceiled
+    [ Module { name = "jira"; access = Reads }; Call "slack.send"; Module { name = "listen"; access = Reads } ]
+    ~class_of (Handler.booted Handler.Boot.standard ~class_of ~rules ~person ~journal answering)
+```
+
+- A string or list grown past the space by `++`, or a JSON encoded past it, stops the program
+  with `Interp.Too_large "it made more than … bytes of text and lists"`; so does a view, a
+  tool's argument or a task's result larger than the space, with the reason naming which.
+- `Interp.fits program ~what value` measures any other value the host takes from the program.
+- A call outside the ceiling is refused before `person` is ever asked: a file call fails with
+  `Denied`, a driver call with the driver's refusal, `grep` finds nothing and `shell` exits 126.
+
 ## Resuming and forking
 
 A session's state is its task and its log (`Driver.event list`, kept as JSON with

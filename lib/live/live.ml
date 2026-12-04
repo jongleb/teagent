@@ -93,7 +93,9 @@ let started program main =
             (`Live
                (main.module_name ^ "." ^ main.name ^ " is not a Live.program: " ^ Value.to_elm other)))
 
-let drawn live = traced "live.view" live.program (fun () -> Interp.apply live.program live.view live.model)
+let drawn live =
+  traced "live.view" live.program (fun () ->
+      Result.bind (Interp.apply live.program live.view live.model) (Interp.fits live.program ~what:"the view"))
 
 let updated live message =
   traced "live.update" live.program @@ fun () ->

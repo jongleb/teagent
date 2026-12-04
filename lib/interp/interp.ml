@@ -2,6 +2,7 @@ type error =
   | Budget_exhausted
   | Crashed of string
   | Stuck of string
+  | Too_large of string
 
 type budget = Total of int | Each of int
 
@@ -23,6 +24,8 @@ type t = {
   mutable steps : int;
   mutable spent : int;
   mutable used : int;
+  space : int;
+  mutable made : int;
 }
 
 let stuck reason = raise (Stopped (Stuck reason))
@@ -34,7 +37,40 @@ let global ~home (name : Data.Name.t) : Value.global =
   | Data.Name.Global { module_name; exported_name } ->
       { module_name; name = exported_name }
 
-let load ~budget (modules : Lang.t list) =
+let rec left_after left (value : Value.t) =
+  match (left < 0, value) with
+  | true, _ -> left
+  | false, (V_string text | V_char text) -> left - 8 - String.length text
+  | false, (V_number _ | V_bool _ | V_unit | V_closure _ | V_task _) -> left - 8
+  | false, (V_list items | V_tuple items) -> List.fold_left left_after (left - 8) items
+  | false, V_constr { constructor; arguments } ->
+      List.fold_left left_after (left - 8 - String.length constructor.name) arguments
+  | false, V_record fields ->
+      List.fold_left (fun left (label, field) -> left_after (left - 8 - String.length label) field) (left - 8) fields
+  | false, V_labelled { value; _ } -> left_after left value
+  | false, V_json json ->
+      let rec json_left left (json : Yojson.Safe.t) =
+        match (left < 0, json) with
+        | true, _ -> left
+        | false, (`String text | `Intlit text) -> left - 8 - String.length text
+        | false, (`Null | `Bool _ | `Int _ | `Float _) -> left - 8
+        | false, `List items -> List.fold_left json_left (left - 8) items
+        | false, `Assoc fields ->
+            List.fold_left (fun left (key, field) -> json_left (left - 8 - String.length key) field) (left - 8) fields
+      in
+      json_left left json
+
+let worked program steps =
+  program.steps <- program.steps - steps;
+  if program.steps < 0 then raise (Stopped Budget_exhausted)
+
+let made program bytes =
+  worked program (bytes / 64);
+  program.made <- program.made + bytes;
+  if program.made > program.space then
+    raise (Stopped (Too_large (Printf.sprintf "it made more than %d bytes of text and lists" program.space)))
+
+let load ~budget ?(space = max_int) (modules : Lang.t list) =
   let program =
     {
       declarations = Hashtbl.create 64;
@@ -44,6 +80,8 @@ let load ~budget (modules : Lang.t list) =
       steps = (match budget with Total steps | Each steps -> steps);
       spent = 0;
       used = 0;
+      space;
+      made = 0;
     }
   in
   List.iter
@@ -443,8 +481,12 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
       | Integer_divide, [ V_number left; V_number right ] ->
           V_number (int32 (left /. right))
       | Power, [ V_number left; V_number right ] -> V_number (Float.pow left right)
-      | Append, [ V_string left; V_string right ] -> V_string (left ^ right)
-      | Append, [ V_list left; V_list right ] -> V_list (left @ right)
+      | Append, [ V_string left; V_string right ] ->
+          made program (String.length left + String.length right);
+          V_string (left ^ right)
+      | Append, [ V_list left; V_list right ] ->
+          made program (8 * List.length left);
+          V_list (left @ right)
       | Equal, [ left; right ] -> V_bool (equal left right)
       | Not_equal, [ left; right ] -> V_bool (not (equal left right))
       | Less, [ left; right ] -> V_bool (compared left right < 0)
@@ -564,6 +606,7 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
       | Unary Bitwise_complement, [ V_number number ] ->
           V_number (int32 (Float.of_int (lnot (Float.to_int (int32 number)))))
       | Binary String_append, [ V_string left; V_string right ] ->
+          made program (String.length left + String.length right);
           V_string (left ^ right)
       | Binary String_split, [ V_string separator; V_string text ] -> (
           match separator with
@@ -733,8 +776,10 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
           | Identity, [ V_number number ] when Float.is_integer number && Float.abs number < 1e15 ->
               V_json (`Int (Float.to_int number))
           | Identity, [ V_number number ] -> V_json (`Float number)
-          | Stringify, [ V_number 0.; V_json json ] -> V_string (Yojson.Safe.to_string json)
-          | Stringify, [ V_number _; V_json json ] -> V_string (Yojson.Safe.pretty_to_string json)
+          | Stringify, [ V_number indent; V_json json ] ->
+              let room = program.space - program.made in
+              made program (room - left_after room (V_json json));
+              V_string (match indent with 0. -> Yojson.Safe.to_string json | _ -> Yojson.Safe.pretty_to_string json)
           | Is_valid, [ V_string text ] -> (
               match Yojson.Safe.from_string text with
               | _ -> V_bool true
@@ -744,9 +789,12 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
               | json -> V_json json
               | exception Yojson.Json_error reason -> crashed ("not JSON: " ^ reason))
           | Empty_array, [] -> V_json (`List [])
-          | Pushed, [ V_json item; V_json (`List items) ] -> V_json (`List (items @ [ item ]))
+          | Pushed, [ V_json item; V_json (`List items) ] ->
+              worked program (List.length items / 8);
+              V_json (`List (items @ [ item ]))
           | Empty_object, [] -> V_json (`Assoc [])
           | With_field, [ V_string label; V_json json; V_json (`Assoc fields) ] ->
+              worked program (List.length fields / 8);
               V_json
                 (`Assoc
                    (Option.fold
@@ -910,7 +958,11 @@ let steps = Atomic.make 0
 
 let guarded program ~entry run =
   Trace_core.with_span ~__FILE__ ~__LINE__ "interp.entry" (fun span ->
-      (match program.budget with Each steps -> program.steps <- steps | Total _ -> ());
+      (match program.budget with
+      | Each steps ->
+          program.steps <- steps;
+          program.made <- 0
+      | Total _ -> ());
       let before = program.steps in
       let outcome = match run () with value -> Ok value | exception Stopped error -> Error (`Interp error) in
       program.spent <- min before (before - program.steps);
@@ -928,11 +980,17 @@ let guarded program ~entry run =
                 | Ok _ -> "ok"
                 | Error (`Interp Budget_exhausted) -> "out of budget"
                 | Error (`Interp (Crashed _)) -> "crashed"
-                | Error (`Interp (Stuck _)) -> "stuck") );
+                | Error (`Interp (Stuck _)) -> "stuck"
+                | Error (`Interp (Too_large _)) -> "too large") );
           ];
         Trace_core.counter_int "interp.steps" total
       end;
       outcome)
+
+let fits program ~what value =
+  match left_after program.space value < 0 with
+  | false -> Ok value
+  | true -> Error (`Interp (Too_large (Printf.sprintf "%s is larger than %d bytes" what program.space)))
 
 let spent program = program.spent
 let used program = program.used

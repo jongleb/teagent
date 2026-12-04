@@ -486,6 +486,23 @@ A call through the kernel adds at most 0.34 µs at the median (`bench/kernel_ben
 `duplicate` 0.16, `channel` 0.34, `send` 0.13, `receive` 0.12), against a target of 50 µs. ABI 6
 is these calls and the `end` handles of the image.
 
+### Space and manifests (R-T141)
+
+Steps alone bound neither memory nor time: `s ++ s` doubles a string in one step, and a JSON
+array built by `Json.Encode.list` copies itself on every push. So copying costs steps too (one
+step per 8 list or JSON items, or 64 bytes), and `Interp.load ~space` gives a program its space:
+the bytes it may make by `++` and `Json.Encode.encode` in the same span as its steps (each call
+for `Each`, the whole run for `Total`), and the most any value it hands out may take, measured
+with every shared part counted where it appears. A view (`Live.drawn`), a tool's argument and a
+task's result larger than that end the run with `Too_large`, and the reason names what grew. A
+value within its space takes at most six times it as wire JSON, whatever it shares.
+
+A pack's manifest is a list of `Handler.Ceiling.grant`s: a driver module with `Reads` (its
+`Pure` calls) or `Acts` (all of them), one call by name, `Files` or `Commands`.
+`Handler.ceiled grants ~class_of handler` refuses every other call before the handler sees it, so
+the policy layer never asks the person about a call outside the manifest, and the program gets
+the same refusal a rule would give. Ceilings stack: two of them allow only what both grant.
+
 ### How the next pieces attach
 
 - **Ports, after channels.** There is no seL4 revocation tree: a handle goes away by `close`

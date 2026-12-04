@@ -153,6 +153,7 @@ let stopped = function
   | `Interp (Interp.Crashed reason) -> "main crashed: " ^ reason
   | `Interp Budget_exhausted -> "main ran out of steps; it probably loops forever."
   | `Interp (Stuck reason) -> "The harness failed to run main (a bug in teagent): " ^ reason
+  | `Interp (Too_large reason) -> "main grew too large: " ^ reason
   | `Exhausted -> "main stopped at a tool: this OS allows no more tool calls in the session."
 
 let description hole = hole.reached.description

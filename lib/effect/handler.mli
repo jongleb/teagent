@@ -85,6 +85,23 @@ type verdict =
   | Ask of string  (** Ask the person this first. *)
   | Deny of string  (** Refuse, with this reason, without asking. *)
 
+(** What a program's manifest grants; [ceiled] refuses every other call before any layer. *)
+module Ceiling : sig
+  (** How far a grant reaches. *)
+  type access =
+    | Reads  (** Only the calls whose class is [Pure]. *)
+    | Acts  (** Every call it covers; the layers inside still ask before an irreversible one. *)
+
+  (** One thing a manifest grants. *)
+  type grant =
+    | Module of { name : string; access : access }  (** The calls [name.*], such as [jira]'s. *)
+    | Call of string  (** One call by its full name, such as [jira.getJiraIssue]. *)
+    | Files of access  (** [read] and [grep]; with [Acts], [write] and [edit] too. *)
+    | Commands  (** [shell]. *)
+end
+
+val ceiled : Ceiling.grant list -> class_of:(Value.tool -> Value.class_) -> 'state t -> 'state t
+
 val booted :
   Boot.t ->
   class_of:(Value.tool -> Value.class_) ->

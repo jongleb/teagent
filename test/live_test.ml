@@ -5,6 +5,7 @@ let () =
     | `Interp (Interp.Stuck reason) -> "stuck, " ^ reason
     | `Interp (Interp.Crashed reason) -> "crashed, " ^ reason
     | `Interp Interp.Budget_exhausted -> "out of budget"
+    | `Interp (Interp.Too_large reason) -> "too large, " ^ reason
     | `Undeclared ({ module_name; name } : Value.global) -> "no " ^ module_name ^ "." ^ name
     | `Live reason -> reason
   in

@@ -1957,6 +1957,198 @@ let () =
               let recorded = logged events in
               let again, replayed = within (unlimited os) (Driver.replayed os recorded) in
               logged replayed = recorded && again.ending = report.ending) );
+      ( "a program never makes more text than its space, and stops exactly where it would",
+        fun () ->
+          let os = Os.granted (fresh ()) ~net:[] in
+          let finished space source =
+            let loaded = Interp.load ~budget:(Total 20_000_000) ~space (Result.get_ok (Lang.compile (Os.table os) source)) in
+            match Interp.main loaded with
+            | Error failure -> Error failure
+            | Ok task -> (
+                match
+                  fst
+                    (Lwt_main.run
+                       (Handler.interpret (Kernel.Process.of_table (Lang.Calls.handles (Os.table os)))
+                          (Handler.answering (fun ~name:_ _ -> Lwt.return (Error Value.V_unit)))
+                          loaded () task))
+                with
+                | Finished (Ok value) -> Ok value
+                | Finished (Error (`Interp _ as failure)) -> Error failure
+                | Finished (Error (`Failed _ | `Exhausted)) | Stopped _ | Reached _ -> Error (`Interp (Interp.Stuck "no value")))
+          in
+          let doubling kind times =
+            let module_, start, made =
+              match kind with
+              | `Text -> ("String", "\"x\"", (1 lsl (times + 1)) - 2)
+              | `List -> ("List", "[ 1 ]", 8 * ((1 lsl times) - 1))
+            in
+            ( program "Int"
+                (Printf.sprintf
+                   "succeed (%s.length (doubled %d %s))\n\n\n\
+                    doubled : Int -> %s -> %s\n\
+                    doubled n s =\n    if n == 0 then\n        s\n\n    else\n        doubled (n - 1) (s ++ s)"
+                   module_ times start
+                   (match kind with `Text -> "String" | `List -> "List Int")
+                   (match kind with `Text -> "String" | `List -> "List Int")),
+              made )
+          in
+          property "a program never makes more text than its space" ~count:120
+            ~print:(fun (kind, times, space) ->
+              Printf.sprintf "%d doublings of %s in %d bytes" times (match kind with `Text -> "text" | `List -> "a list") space)
+            QCheck2.Gen.(triple (oneof_list [ `Text; `List ]) (int_bound 40) (int_range 1 (1 lsl 24)))
+            (fun (kind, times, space) ->
+              let source, made = doubling kind times in
+              match (finished space source, made <= space) with
+              | Ok (Value.V_number length), true -> Float.equal length (Float.of_int (1 lsl times))
+              | Error (`Interp (Interp.Too_large _)), false -> true
+              | _, _ -> false);
+          let shared =
+            "module Main exposing (main)\n\nimport Agent exposing (..)\nimport Json.Encode\n\n\nmain : Task IoErr String\nmain =\n    "
+            ^ "succeed (Json.Encode.encode 0 (Json.Encode.list Json.Encode.string (List.repeat 2000 (doubled 20 \"x\"))))\n\n\n\
+               doubled : Int -> String -> String\n\
+               doubled n s =\n    if n == 0 then\n        s\n\n    else\n        doubled (n - 1) (s ++ s)\n"
+          in
+          let long =
+            "module Main exposing (main)\n\nimport Agent exposing (..)\nimport Json.Encode\n\n\nmain : Task IoErr String\nmain =\n    "
+            ^ "succeed (Json.Encode.encode 0 (Json.Encode.list Json.Encode.int (List.range 1 200000)))\n"
+          in
+          let started = Unix.gettimeofday () in
+          (match (finished max_int long, Unix.gettimeofday () -. started < 5.) with
+          | Error (`Interp Interp.Budget_exhausted), true -> ()
+          | _, false -> failwith "encoding a long list took longer than its steps allow"
+          | _, true -> failwith "encoding a long list did not run out of steps");
+          let started = Unix.gettimeofday () in
+          match (finished (1 lsl 24) shared, Unix.gettimeofday () -. started < 5.) with
+          | Error (`Interp (Interp.Too_large _)), true -> ()
+          | Ok _, _ -> failwith "a JSON of 2 GB of shared text was made"
+          | Error (`Interp failure), _ ->
+              failwith
+                ("encoding shared text: "
+                ^ match failure with Too_large reason | Crashed reason | Stuck reason -> reason | Budget_exhausted -> "out of steps")
+          | Error (`Undeclared _), _ -> failwith "encoding shared text: undeclared" );
+      ( "a value that fits its space takes at most six times it on the wire",
+        fun () ->
+          let program = Interp.load ~budget:(Total 1) [] in
+          let rec value depth =
+            QCheck2.Gen.(
+              match depth with
+              | 0 ->
+                  oneof
+                    [
+                      map (fun number -> Value.V_number number) float;
+                      map (fun text -> Value.V_string text) (string_size (int_bound 40));
+                      return Value.V_unit;
+                    ]
+              | _ ->
+                  oneof
+                    [
+                      value 0;
+                      map2 (fun times item -> Value.V_list (List.init times (fun _ -> item))) (int_bound 50) (value (depth - 1));
+                      map2
+                        (fun name items -> Value.V_constr { constructor = { module_name = "M"; name }; arguments = items })
+                        (string_size ~gen:(char_range 'A' 'z') (int_range 1 30))
+                        (list_size (int_bound 3) (value (depth - 1)));
+                      map2
+                        (fun label item -> Value.V_record [ (label, item) ])
+                        (string_size ~gen:(char_range 'a' 'z') (int_range 1 30))
+                        (value (depth - 1));
+                    ])
+          in
+          property "a value that fits its space takes at most six times it on the wire" ~count:1000
+            QCheck2.Gen.(pair (value 4) (int_range 1 100_000))
+            (fun (shown, space) ->
+              match Interp.fits (Interp.load ~budget:(Total 1) ~space []) ~what:"the view" shown with
+              | Ok _ -> String.length (Yojson.Safe.to_string (Wire.json shown)) <= 6 * space
+              | Error _ -> Result.is_ok (Interp.fits program ~what:"the view" shown)) );
+      ( "a call beyond the manifest is refused before any layer, and ceilings meet",
+        fun () ->
+          let program = Interp.load ~budget:(Total 1) [] in
+          let class_of (tool : Value.tool) : Value.class_ =
+            match tool with
+            | Call { name; _ } when String.ends_with ~suffix:".get" name || String.starts_with ~prefix:"listen." name -> Pure
+            | Read _ | Grep _ -> Pure
+            | Write _ | Edit _ -> Staged
+            | Shell _ -> Contained
+            | _ -> Irreversible { question = "may it?"; declined = V_string "no" }
+          in
+          let grant =
+            QCheck2.Gen.oneof_list
+              Handler.Ceiling.
+                [
+                  Module { name = "jira"; access = Reads };
+                  Module { name = "jira"; access = Acts };
+                  Module { name = "listen"; access = Reads };
+                  Module { name = "slack"; access = Acts };
+                  Call "jira.post";
+                  Call "slack.get";
+                  Call "listen.teaide.view";
+                  Files Reads;
+                  Files Acts;
+                  Commands;
+                ]
+          in
+          let tool =
+            QCheck2.Gen.oneof_list
+              Value.
+                [
+                  Call { name = "jira.get"; argument = V_unit };
+                  Call { name = "jira.post"; argument = V_unit };
+                  Call { name = "jirax.get"; argument = V_unit };
+                  Call { name = "slack.get"; argument = V_unit };
+                  Call { name = "slack.send"; argument = V_unit };
+                  Call { name = "listen.teaide.view"; argument = V_unit };
+                  Call { name = "listen.other"; argument = V_unit };
+                  Call { name = "fetch.get"; argument = V_unit };
+                  Read "a.txt";
+                  Grep { pattern = "."; glob = "*" };
+                  Write { path = "a.txt"; content = "x" };
+                  Edit { path = "a.txt"; old = "a"; new_ = "b" };
+                  Shell "ls";
+                ]
+          in
+          let granted grants (tool : Value.tool) =
+            List.exists
+              (fun (grant : Handler.Ceiling.grant) ->
+                match (grant, tool) with
+                | Call named, Call { name; _ } -> name = named
+                | Module { name = prefix; access }, Call { name; _ } ->
+                    String.starts_with ~prefix:(prefix ^ ".") name
+                    && (access = Acts || class_of tool = Pure)
+                | Files _, (Read _ | Grep _) -> true
+                | Files Acts, (Write _ | Edit _) -> true
+                | Commands, Shell _ -> true
+                | _ -> false)
+              grants
+          in
+          property "a call beyond the manifest is refused before any layer, and ceilings meet" ~count:1000
+            QCheck2.Gen.(triple (list_size (int_bound 4) grant) (list_size (int_bound 4) grant) tool)
+            (fun (outer, inner, tool) ->
+              let asked = ref 0 and performed = ref 0 in
+              let handler =
+                Handler.ceiled outer ~class_of
+                  (Handler.ceiled inner ~class_of
+                     (Handler.booted Handler.Boot.standard ~class_of
+                        ~rules:(fun _ _ -> Handler.Allow)
+                        ~person:(fun _ ->
+                          incr asked;
+                          Lwt.return Device.Agrees)
+                        ~journal:Fun.id
+                        {
+                          Handler.perform =
+                            (fun _ _ () ->
+                              incr performed;
+                              Lwt.return (Handler.Performed (Ok Value.V_unit, ())));
+                        }))
+              in
+              let outcome, () =
+                Lwt_main.run (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) handler program () (Tool tool))
+              in
+              match (granted outer tool && granted inner tool, outcome, !performed, !asked) with
+              | true, Finished (Ok _), 1, asked -> asked = (match class_of tool with Irreversible _ -> 1 | _ -> 0)
+              | false, Finished (Ok (V_list [])), 0, 0 -> (match tool with Grep _ -> true | _ -> false)
+              | false, Finished (Ok (V_record _)), 0, 0 -> (match tool with Shell _ -> true | _ -> false)
+              | false, Finished (Error (`Failed _)), 0, 0 -> true
+              | _ -> false) );
     ]
   in
   let broken =

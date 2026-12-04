@@ -567,13 +567,56 @@ type verdict = Allow | Ask of string | Deny of string
 let calls = Hashtbl.create 5
 let denials = Atomic.make 0
 
-let booted boot ~class_of ~rules ~person ~journal base =
-  let named (tool : Value.tool) =
-    match (tool, Value.tool_to_json tool) with
-    | Call { name; _ }, _ -> name
-    | _, `Assoc [ (name, _) ] -> name
-    | _, _ -> "a tool"
+let named (tool : Value.tool) =
+  match (tool, Value.tool_to_json tool) with
+  | Call { name; _ }, _ -> name
+  | _, `Assoc [ (name, _) ] -> name
+  | _, _ -> "a tool"
+
+let refusal (tool : Value.tool) reason : (Value.t, Value.t) result option =
+  match tool with
+  | Read _ | Write _ | Edit _ ->
+      Some
+        (Error
+           (V_constr { constructor = { module_name = "Agent"; name = "Denied" }; arguments = [ V_string reason ] }))
+  | Grep _ -> Some (Ok (V_list []))
+  | Shell _ -> Some (Ok (V_record [ ("code", V_number 126.); ("out", V_string reason) ]))
+  | Call { name; _ } -> Some (Error (Device.refused ~name reason))
+  | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ -> None
+
+module Ceiling = struct
+  type access = Reads | Acts
+  type grant = Module of { name : string; access : access } | Call of string | Files of access | Commands
+end
+
+let ceiled grants ~class_of inner =
+  let within (tool : Value.tool) =
+    let class_ = class_of tool in
+    List.find_opt
+      (fun (grant : Ceiling.grant) ->
+        match (grant, tool, class_) with
+        | Call named, Call { name; _ }, _ -> String.equal named name
+        | Module { name = prefix; access = Acts }, Call { name; _ }, _
+        | Module { name = prefix; access = Reads }, Call { name; _ }, Value.Pure ->
+            String.starts_with ~prefix:(prefix ^ ".") name
+        | Files _, (Read _ | Grep _), _ | Files Acts, (Write _ | Edit _), _ | Commands, Shell _, _ -> true
+        | (Call _ | Module _ | Files _ | Commands), _, _ -> false)
+      grants
   in
+  {
+    perform =
+      (fun tool sources state ->
+        match (refusal tool "", within tool) with
+        | None, _ | Some _, Some _ -> inner.perform tool sources state
+        | Some _, None ->
+            Lwt.return
+              (Performed
+                 ( Option.value ~default:(Error (Value.V_string "outside the manifest"))
+                     (refusal tool ("the manifest does not grant " ^ named tool)),
+                   state )));
+  }
+
+let booted boot ~class_of ~rules ~person ~journal base =
   let denied tool reason =
     let total = Atomic.fetch_and_add denials 1 + 1 in
     if Trace_core.enabled () then begin
@@ -640,32 +683,17 @@ let booted boot ~class_of ~rules ~person ~journal base =
                           declined performed
                     | (Pure | Staged | Contained | Egress _), _ -> performed ()
                   in
-                  let refusal reason : (Value.t, Value.t) result option =
-                    match tool with
-                    | Read _ | Write _ | Edit _ ->
-                        Some
-                          (Error
-                             (V_constr
-                                {
-                                  constructor = { module_name = "Agent"; name = "Denied" };
-                                  arguments = [ V_string reason ];
-                                }))
-                    | Grep _ -> Some (Ok (V_list []))
-                    | Shell _ -> Some (Ok (V_record [ ("code", V_number 126.); ("out", V_string reason) ]))
-                    | Call { name; _ } -> Some (Error (Device.refused ~name reason))
-                    | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ -> None
-                  in
-                  match Option.map (fun _ -> rules tool sources) (refusal "") with
+                  match Option.map (fun _ -> rules tool sources) (refusal tool "") with
                   | None | Some Allow -> checked ()
                   | Some (Deny reason) ->
                       denied tool reason;
                       Lwt.return
                         (Performed
-                           (Option.value ~default:(Error (Value.V_string reason)) (refusal reason), state))
+                           (Option.value ~default:(Error (Value.V_string reason)) (refusal tool reason), state))
                   | Some (Ask question) ->
                       asked question
                         (Option.value ~default:(Error (Value.V_string question))
-                           (refusal ("the person said no: " ^ question)))
+                           (refusal tool ("the person said no: " ^ question)))
                         checked);
             }
         | Budget calls ->
@@ -746,18 +774,31 @@ let interpret process handler program state (task : Value.task) =
           state )
     in
     let called tool seen =
-      let+ step = handler.perform tool pc state in
-      let stamped value = Value.labelled (Value.sources tool) (seen value) in
-      match step with
-      | Performed (result, state) ->
-          ( Finished
-              (Result.fold
-                 ~ok:(fun value -> Ok (stamped value))
-                 ~error:(fun value -> Error (`Failed (stamped value)))
-                 result),
-            state )
-      | Blocked -> (Stopped task, state)
-      | Exhausted -> (Finished (Error `Exhausted), state)
+      match
+        Interp.fits program ~what:"a call's argument"
+          (match (tool : Value.tool) with
+          | Read text | Shell text -> V_string text
+          | Write { path; content } -> V_tuple [ V_string path; V_string content ]
+          | Edit { path; old; new_ } -> V_tuple [ V_string path; V_string old; V_string new_ ]
+          | Grep { pattern; glob } -> V_tuple [ V_string pattern; V_string glob ]
+          | Call { name; argument } -> V_tuple [ V_string name; argument ]
+          | Send { message; _ } -> message
+          | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Receive _ -> V_unit)
+      with
+      | Error failure -> Lwt.return (Finished (Error failure), state)
+      | Ok _ -> (
+          let+ step = handler.perform tool pc state in
+          let stamped value = Value.labelled (Value.sources tool) (seen value) in
+          match step with
+          | Performed (result, state) ->
+              ( Finished
+                  (Result.fold
+                     ~ok:(fun value -> Ok (stamped value))
+                     ~error:(fun value -> Error (`Failed (stamped value)))
+                     result),
+                state )
+          | Blocked -> (Stopped task, state)
+          | Exhausted -> (Finished (Error `Exhausted), state))
     in
     match task with
     | Succeed value -> Lwt.return (Finished (Ok value), state)
@@ -1000,7 +1041,12 @@ let interpret process handler program state (task : Value.task) =
   in
   let+ outcome, state = interpret ~pc:[] state task in
   ( (match outcome with
-    | Finished (Ok value) -> Finished (Ok (snd (Value.plain value)))
-    | Finished (Error (`Failed value)) -> Finished (Error (`Failed (snd (Value.plain value))))
+    | Finished (Ok value) -> Finished (Interp.fits program ~what:"the task's result" (snd (Value.plain value)))
+    | Finished (Error (`Failed value)) ->
+        Finished
+          (Result.fold
+             ~ok:(fun value -> Error (`Failed value))
+             ~error:(fun failure -> Error failure)
+             (Interp.fits program ~what:"the task's error" (snd (Value.plain value))))
     | Finished (Error (`Interp _ | `Exhausted)) | Stopped _ | Reached _ -> outcome),
     state )

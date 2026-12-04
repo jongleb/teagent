@@ -131,7 +131,7 @@ let decided os history (tool : Value.tool) sources =
             | Error (`Interp error) ->
                 failed
                   (match error with
-                  | Crashed reason | Stuck reason -> reason
+                  | Crashed reason | Stuck reason | Too_large reason -> reason
                   | Budget_exhausted -> "decide ran out of steps"))
         | Ok _, Some _ -> failed "main is not a decision function"
         | Error (`Interp _), Some _ -> failed "it does not start")

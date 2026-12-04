@@ -1447,6 +1447,97 @@ let () =
                 (Printf.sprintf "child tables: opened %s, ran %s" (String.concat "," (List.map string_of_int opened))
                    (String.concat " | " (List.filter_map (function Driver.Ran shown | Driver.Refused shown -> Some shown | _ -> None) recorded)))
       );
+      ( "a session resumed from its log, killed anywhere, ends as the whole one and delivers only what follows",
+        fun () ->
+          property "a session resumed from its log, killed anywhere, ends as the whole one and delivers only what follows"
+            ~count:40 scenario
+            (fun scene ->
+              let os, _, events = killed scene in
+              let log = logged events in
+              let kept =
+                List.rev
+                  (List.fold_left
+                     (fun kept (event : Driver.event) ->
+                       match (event, kept) with
+                       | (Ended _ | Killed _), _ -> kept
+                       | _, _ -> event :: kept)
+                     [] log)
+              in
+              let replies =
+                ref
+                  (List.filteri
+                     (fun index _ ->
+                       index >= List.length (List.filter (function Driver.Wrote _ | Answered _ -> true | _ -> false) kept))
+                     [ "Writing the layer.\n\n```elm\n" ^ session_program ^ "```\n"; "Done." ])
+              in
+              let report, after =
+                let events = ref [] in
+                let report =
+                  Lwt_main.run
+                    (Session.within ~resumed:log (unlimited os)
+                       {
+                         (world os) with
+                         ask =
+                           (fun ~system:_ _ ->
+                             match !replies with
+                             | text :: rest ->
+                                 replies := rest;
+                                 Lwt.return (Ok { Llm.text; usage })
+                             | [] -> Lwt.return (Error (`Llm (Llm.Transport "no more replies"))));
+                       }
+                       ~on:(fun event ->
+                         events := event :: !events;
+                         Lwt.return_unit)
+                       "Copy a.txt into the layer.")
+                in
+                (report, List.rev !events)
+              in
+              report.ending = Ok "Done." && kept @ logged after = whole) );
+      ( "a fork at a reply replays what came before and asks the model what it was asked there",
+        fun () ->
+          property "a fork at a reply replays what came before and asks the model what it was asked there" ~count:20
+            QCheck2.Gen.(int_bound 3)
+            (fun replies ->
+              let asking os answers seen =
+                let left = ref answers in
+                {
+                  (world os) with
+                  ask =
+                    (fun ~system:_ history ->
+                      seen := history :: !seen;
+                      match !left with
+                      | text :: rest ->
+                          left := rest;
+                          Lwt.return (Ok { Llm.text; usage })
+                      | [] -> Lwt.return (Error (`Llm (Llm.Transport "no more replies"))));
+                }
+              in
+              let os = Result.get_ok (handed (fresh ())) in
+              let first = ref [] and again = ref [] in
+              let _, events =
+                within (unlimited os) (asking os [ "Writing the layer.\n\n```elm\n" ^ session_program ^ "```\n"; "Done." ] first)
+              in
+              let log = Session.forked (logged events) ~replies in
+              let other = Result.get_ok (handed (fresh ())) in
+              let report, after =
+                let events = ref [] in
+                let report =
+                  Lwt_main.run
+                    (Session.within ~resumed:log (unlimited other) (asking other [ "Another way."; "Another way." ] again)
+                       ~on:(fun event ->
+                         events := event :: !events;
+                         Lwt.return_unit)
+                       "Copy a.txt into the layer.")
+                in
+                (report, List.rev !events)
+              in
+              let asked = List.rev !first in
+              match replies < List.length asked with
+              | true ->
+                  report.ending = Ok "Another way."
+                  && List.nth_opt (List.rev !again) 0 = Some (List.nth asked replies)
+                  && List.rev (logged after) |> List.hd = Answered "Another way."
+              | false -> report.ending = Ok "Done." && !again = [] && after = []) );
       ( "a kill always settles a blocked receive in the journal",
         fun () ->
           property "a kill always settles a blocked receive in the journal" ~count:60

@@ -90,6 +90,9 @@ let () = Job.kill maker "Stopped by the person"
   the session. To steer a running session (R-T12), the host grants an end of a channel it opened
   (`Kernel.Object.End { channel = Hosted { name; protocol }; side = Second }`) and writes into
   the other end with `Kernel.Channels.sent channels`; a program waiting in `receive` gets it.
+  A message may carry a handle: `Kernel.Channels.sent channels end (Value.carried ~name handle)`
+  gives the session that handle under its next number, which is how one person shares a thing
+  with another's running session.
 - `Server.Model.turn model job ~system messages` is the same turn for the host's own calls, such
   as a planner's: it returns `Error (`Killed reason)` when the job ends before the reply. Given a
   donation (`Job.donated job quota`) in place of the job, the turn is charged to the job, and one
@@ -107,6 +110,28 @@ let () = Job.kill maker "Stopped by the person"
   same and stops at the `killed` event.
 
 `Session.solve ~cancelled` is unchanged: it runs under a root job of its own with no limits.
+
+## Resuming and forking
+
+A session's state is its task and its log (`Driver.event list`, kept as JSON with
+`Driver.event_to_json`): replaying the log rebuilds its conversation, its overlay, its process
+tables and the messages of its own channels, with no model and no disk.
+
+- **Resume (R-T14).** `Session.solve ~resumed:log` (or `Session.within ~resumed:log job`) runs
+  the same task again with the log in place of `world.recorded`. The `ended` and `killed` events
+  that close the log are dropped, so a session that was killed, cancelled or left when the host
+  stopped goes on from where its log ends, with the live model and tools. `on` gets only what
+  comes after the log, so the host appends it to the same journal. A property test kills a
+  session at every point, resumes it under a fresh job, and checks that the log it keeps plus
+  what the resume delivers is the log of a run that was never stopped.
+- **Fork (R-T13).** `Session.forked log ~replies:n` is the log up to the model's reply after the
+  first `n`. Resumed, it replays those replies and what they did, then asks the model with the
+  very history the first run asked with there; the world may be another workspace, such as a
+  second worktree, and another model. A property test forks at each reply. A fork made after a
+  `committed` event needs its workspace to hold that commit, since the replay does not write it
+  again.
+- Hosted channel ends keep what the host sent in the host's `Kernel.Channels`; a host that
+  restarts sends again what the session had not received.
 
 ## A layer outside the project
 

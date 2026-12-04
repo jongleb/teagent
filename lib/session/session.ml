@@ -18,7 +18,7 @@ type event = {
   happened : happened;
 }
 
-let driven job (world : Driver.world) ~on ~cancelled task =
+let driven job (world : Driver.world) ~skipped ~on ~cancelled task =
   let current = ref Main and count = ref 0 and step = ref None and spent = ref Llm.unused in
   let left = ref [] and logged = ref 0 in
   let nothing = { read = []; changed = [] } in
@@ -57,13 +57,17 @@ let driven job (world : Driver.world) ~on ~cancelled task =
             ("tokens_in", `Int !spent.input);
             ("tokens_out", `Int !spent.output);
           ]);
+    let told () =
+      match !logged >= skipped with
+      | true -> on { agent = !current; step = !step; spent = !spent; touched; happened }
+      | false -> Lwt.return_unit
+    in
     match (happened, going ()) with
     | (Logged _ | Proposed _ | Asking _), `Stopped -> Lwt.fail Lwt.Canceled
     | Logged _, `Going ->
-        let+ () = on { agent = !current; step = !step; spent = !spent; touched; happened } in
+        let+ () = told () in
         incr logged
-    | (Proposed _ | Asking _), `Going | (Began _ | Merged _), _ ->
-        on { agent = !current; step = !step; spent = !spent; touched; happened }
+    | (Proposed _ | Asking _), `Going | (Began _ | Merged _), _ -> told ()
   in
   let listed (value : Value.t) =
     match value with
@@ -218,7 +222,32 @@ let driven job (world : Driver.world) ~on ~cancelled task =
           let+ () = delivered (Logged (Ended (Driver.explained (Crashed reason)))) in
           { Driver.ending = Error (Crashed reason); rounds = [] })
 
-let solve world ~on ~cancelled task =
-  driven (Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept world.Driver.os Job.Quota.unlimited) world ~on ~cancelled task
+let resuming resumed (world : Driver.world) =
+  let rec unstopped = function
+    | (Driver.Ended _ | Killed _) :: rest -> unstopped rest
+    | kept -> kept
+  in
+  Option.fold ~none:(world, 0)
+    ~some:(fun log ->
+      let kept = List.rev (unstopped (List.rev log)) in
+      ({ world with recorded = kept }, List.length kept))
+    resumed
 
-let within job world ~on task = driven job { world with os = Job.os job } ~on ~cancelled:(fst (Lwt.wait ())) task
+let solve ?resumed world ~on ~cancelled task =
+  let world, skipped = resuming resumed world in
+  driven
+    (Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept world.Driver.os Job.Quota.unlimited)
+    world ~skipped ~on ~cancelled task
+
+let within ?resumed job world ~on task =
+  let world, skipped = resuming resumed world in
+  driven job { world with os = Job.os job } ~skipped ~on ~cancelled:(fst (Lwt.wait ())) task
+
+let forked log ~replies =
+  let rec kept seen = function
+    | [] -> []
+    | (Driver.Wrote _ | Guessed _ | Answered _ | Filled _) :: _ when seen = replies -> []
+    | ((Driver.Wrote _ | Guessed _ | Answered _ | Filled _) as event) :: rest -> event :: kept (seen + 1) rest
+    | event :: rest -> event :: kept seen rest
+  in
+  kept 0 log

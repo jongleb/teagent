@@ -26,6 +26,15 @@ type event = {
   happened : happened;
 }
 
-val solve : Driver.world -> on:(event -> unit Lwt.t) -> cancelled:unit Lwt.t -> string -> Driver.report Lwt.t
+val solve :
+  ?resumed:Driver.event list ->
+  Driver.world ->
+  on:(event -> unit Lwt.t) ->
+  cancelled:unit Lwt.t ->
+  string ->
+  Driver.report Lwt.t
 
-val within : Job.t -> Driver.world -> on:(event -> unit Lwt.t) -> string -> Driver.report Lwt.t
+val within :
+  ?resumed:Driver.event list -> Job.t -> Driver.world -> on:(event -> unit Lwt.t) -> string -> Driver.report Lwt.t
+
+val forked : Driver.event list -> replies:int -> Driver.event list

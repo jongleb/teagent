@@ -156,8 +156,9 @@ it as the root `/name` (R-T168): see `docs/micro-os.md`, "Served roots".
 A host can also mount a server it writes itself, such as one that reaches a remote daemon over
 ssh (R-T178). The OCaml protocol, `Scheme.request` and `Scheme.response`, has more than an Elm
 server speaks: `Search { pattern; glob }` answered by `Found` lines, or by `Cut { found; why }`
-when the server stopped early (R-T181), `Stat path` answered by
-`Stated version`, `Contents { text; version }` with the version `Stat` would give, `Unsupported`
-for a request a server does not answer, and `Unavailable why` when it cannot be reached now. An
-Elm server answers `Search` and `Stat` with `Unsupported` and its contents carry no version, so
-teagent walks and reads it instead; the keys of an ssh link stay in the host's closure.
+when the server stopped early (R-T181), `Stat path` answered by `Stated version`,
+`Commit [{ path; text }]`, which the server applies whole and answers `Done` or does not apply at
+all (R-T180), `Contents { text; version }` with the version `Stat` would give, `Unsupported` for a
+request a server does not answer, and `Unavailable why` when it cannot be reached now. An Elm
+server answers `Search`, `Stat` and `Commit` with `Unsupported` and its contents carry no
+version, so teagent walks, reads and writes it file by file instead; the keys of an ssh link stay in the host's closure.

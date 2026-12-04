@@ -7,6 +7,9 @@ type entry = { name : string; kind : kind; size : int }
 (** A line a search found: the file's path under the scheme, the line's number from 1, its text. *)
 type found = { path : string; line : int; text : string }
 
+(** A file's new text, or [None] to remove it. *)
+type written = { path : string; text : string option }
+
 (** What is asked of a server, by a path under its scheme, [""] for its root. *)
 type request =
   | List of string  (** The entries of a folder. *)
@@ -16,6 +19,7 @@ type request =
   | Search of { pattern : string; glob : string }
       (** The lines that match [pattern] in the files [glob] names, both as teagent's [grep] takes them. *)
   | Stat of string  (** A file's version, to tell whether it changed. *)
+  | Commit of written list  (** Writes and removals to apply all together, or none of them. *)
 
 (** What a server answers. *)
 type response =

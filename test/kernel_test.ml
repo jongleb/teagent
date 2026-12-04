@@ -2881,7 +2881,7 @@ let () =
         fun () ->
           let answer = function
             | Scheme.Read "a.txt" -> Lwt.return (Scheme.Contents { text = "box"; version = None })
-            | request -> Lwt.return (Scheme.Missing (match request with Read path | List path | Remove path | Stat path -> path | Write { path; _ } -> path | Search { glob; _ } -> glob))
+            | request -> Lwt.return (Scheme.Missing (match request with Read path | List path | Remove path | Stat path -> path | Write { path; _ } -> path | Search { glob; _ } -> glob | Commit _ -> ""))
           in
           let os, path = Result.get_ok (Os.serving "build-box" answer (Os.granted (fresh ()) ~net:[])) in
           let finished = function
@@ -2909,14 +2909,25 @@ let () =
           in
           List.iter (fun (path, text) -> put path text)
             [ ("api/config.ml", "let parse_config x = x\n"); ("api/main.ml", "let () = parse_config ()\n"); ("secret/key.ml", "parse_config\n"); ("readme.md", "nothing\n") ];
+          let commits = ref `Atomic in
           let answer (request : Scheme.request) =
             incr flying;
             most := max !most !flying;
             let* () = Lwt.pause () in
             decr flying;
-            asked := (match request with List _ -> "list" | Read _ -> "read" | Write _ -> "write" | Remove _ -> "remove" | Search _ -> "search" | Stat _ -> "stat") :: !asked;
+            asked := (match request with List _ -> "list" | Read _ -> "read" | Write _ -> "write" | Remove _ -> "remove" | Search _ -> "search" | Stat _ -> "stat" | Commit _ -> "commit") :: !asked;
             Lwt.return
               (match (!online, request) with
+              | true, Commit written -> (
+                  match !commits with
+                  | `Atomic ->
+                      List.iter
+                        (fun ({ path; text } : Scheme.written) ->
+                          Option.fold ~none:(Hashtbl.remove files path; Hashtbl.remove versions path) ~some:(put path) text)
+                        written;
+                      Scheme.Done
+                  | `Dropping -> Scheme.Unavailable "the link dropped mid-commit"
+                  | `Legacy -> Scheme.Unsupported)
               | false, _ -> Scheme.Unavailable "the ssh link dropped"
               | true, Search { pattern = "cut"; _ } -> Cut { found = [ { path = "readme.md"; line = 1; text = "cut" } ]; why = "it stops at 1 match" }
               | true, Search { pattern; glob } ->
@@ -2975,6 +2986,20 @@ let () =
             during (fun () ->
                 Tools.commit workspace [ { path = at "api/config.ml"; before = Some fresh_read; after = Some "mine\n" } ])
           in
+          let edited = [ ("api/main.ml", "dropped\n"); ("readme.md", "dropped\n") ] in
+          let staging () =
+            List.map
+              (fun (path, after) ->
+                { Tools.path = at path; before = Result.to_option (Lwt_main.run (Tools.read workspace (at path))); after = Some after })
+              edited
+          in
+          commits := `Dropping;
+          let dropped, dropping = during (let staged = staging () in fun () -> Tools.commit workspace staged) in
+          let untouched = List.map (fun (path, _) -> Hashtbl.find_opt files path) edited in
+          commits := `Legacy;
+          let legacy, legacying = during (let staged = staging () in fun () -> Tools.commit workspace staged) in
+          let landed = List.map (fun (path, _) -> Hashtbl.find_opt files path) edited in
+          commits := `Atomic;
           online := false;
           let offline_read = Lwt_main.run (Tools.read workspace (at "api/main.ml")) in
           let offline_grep = Lwt_main.run (Tools.grep workspace ~pattern:"x" ~glob:"/work/**") in
@@ -2996,7 +3021,7 @@ let () =
                        (List.init 20 (fun index -> { Scheme.name = Printf.sprintf "f%d.txt" index; kind = File; size = 1 })))
               | Read _ -> answer request
               | Search _ -> Lwt.return Scheme.Unsupported
-              | List _ | Write _ | Remove _ | Stat _ -> Lwt.return (Scheme.Missing "")
+              | List _ | Write _ | Remove _ | Stat _ | Commit _ -> Lwt.return (Scheme.Missing "")
             in
             let os, _ = Result.get_ok (Os.serving "plain" plain (Os.granted (fresh ()) ~net:[])) in
             most := 0;
@@ -3007,15 +3032,22 @@ let () =
             | _ -> None
           in
           match
-            ( (Result.map (fun (found, notes) -> (List.map (fun (found : Tools.found) -> found.path) found, notes)) searched, searching),
+            ( (dropped, dropping, untouched, legacy, legacying, landed),
+              (Result.map (fun (found, notes) -> (List.map (fun (found : Tools.found) -> found.path) found, notes)) searched, searching),
               (committed, committing),
               (clashed, clashing),
               (offline_read, offline_grep, offline_commit, offline_committing),
               Result.to_option handled |> Option.map offline_text |> Option.join,
               (Result.map (fun (found, _) -> List.length found) walked, List.length walking, !most) )
           with
-          | ( (Ok ([ "/work/api/config.ml"; "/work/api/main.ml" ], []), [ "search" ]),
-              (Ok (), [ "stat"; "stat"; "stat"; "write"; "write"; "write" ]),
+          | ( ( Error (`Tools (Tools.Unavailable dropped_why)),
+                [ "commit"; "stat"; "stat" ],
+                [ Some "let () = parse_config 1\n"; Some "nothing\n" ],
+                Ok (),
+                [ "commit"; "stat"; "stat"; "write"; "write" ],
+                [ Some "dropped\n"; Some "dropped\n" ] ),
+              (Ok ([ "/work/api/config.ml"; "/work/api/main.ml" ], []), [ "search" ]),
+              (Ok (), [ "commit"; "stat"; "stat"; "stat" ]),
               (Error (`Tools (Tools.Conflict _)), [ "stat" ]),
               ( Error (`Tools (Tools.Unavailable _)),
                 Error (`Tools (Tools.Unavailable _)),
@@ -3023,13 +3055,14 @@ let () =
                 [ "read" ] ),
               Some text,
               (Ok 0, 20, most) )
-            when cut = [ "The search of /work/** stopped before the end, so its matches are only some of them: it stops at 1 match" ]
+            when holds "nothing was written there" dropped_why && cut = [ "The search of /work/** stopped before the end, so its matches are only some of them: it stops at 1 match" ]
                  && holds "try again later" why && holds "the mount is offline" text && holds "try again later" text && most > 1 && most <= 8
                  && Hashtbl.find_opt files "api/config.ml" = Some "changed remotely\n" ->
               ()
-          | (found, searching), (_, committing), (_, clashing), (_, _, _, offline), _, (_, walking, most) ->
+          | (_, dropping, _, _, legacying, _), (found, searching), (_, committing), (_, clashing), (_, _, _, offline), _, (_, walking, most) ->
               failwith
-                (Printf.sprintf "remote: search [%s] asked [%s]; commit asked [%s]; clash asked [%s]; offline asked [%s]; walk %d requests, %d at once"
+                (Printf.sprintf "remote: dropped commit asked [%s], legacy commit asked [%s]; search [%s] asked [%s]; commit asked [%s]; clash asked [%s]; offline asked [%s]; walk %d requests, %d at once"
+                   (String.concat ", " dropping) (String.concat ", " legacying)
                    ((match found with Ok (found, _) -> String.concat ", " found | Error _ -> "error") ^ "; cut: " ^ String.concat " " cut)
                    (String.concat ", " searching) (String.concat ", " committing) (String.concat ", " clashing)
                    (String.concat ", " offline) walking most) );

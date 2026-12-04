@@ -205,7 +205,7 @@ module Server = struct
       | Read path -> Some (made "Read" [ V_string path ])
       | Write { path; text } -> Some (made "Write" [ V_string path; V_string text ])
       | Remove path -> Some (made "Remove" [ V_string path ])
-      | Search _ | Stat _ -> None
+      | Search _ | Stat _ | Commit _ -> None
     in
     let text what value =
       match plain value with V_string text -> Ok text | other -> Error (`Live (what ^ " is not text: " ^ Value.to_elm other))

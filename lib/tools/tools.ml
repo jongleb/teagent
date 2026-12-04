@@ -1471,21 +1471,49 @@ let commit workspace changes =
   | None, None, _ :: _ ->
       Lwt.return (Error (`Tools (Conflict ("changed on disk since staged: " ^ String.concat ", " moved))))
   | None, None, [] ->
-      let served, local =
-        List.partition (fun change -> Option.is_some (serving workspace `Writing change.path)) changes
+      let servers, local =
+        List.fold_right
+          (fun change (servers, local) ->
+            match serving workspace `Writing change.path with
+            | Some (Ok ((server : Root.served), inside)) ->
+                let others = List.filter (fun (other, _) -> other != server) servers in
+                let mine = Option.value ~default:[] (List.assq_opt server servers) in
+                ((server, (change, inside) :: mine) :: others, local)
+            | Some (Error _) | None -> (servers, change :: local))
+          changes ([], [])
       in
-      let rec applied = function
-        | [] -> Lwt.return (Ok ())
-        | change :: rest -> (
-            let* written = placed workspace change in
-            match written with Ok () -> applied rest | Error _ as failure -> Lwt.return failure)
+      let all outcomes = List.fold_left (fun outcome written -> Result.bind outcome (fun () -> written)) (Ok ()) outcomes in
+      let* served =
+        parallel
+          (fun ((server : Root.served), (changes : (change * string) list)) ->
+            match changes with
+            | [] -> Lwt.return (Ok ())
+            | (first, _) :: _ ->
+            let first = first.path in
+            let* answered =
+              asked first server (Commit (List.map (fun ((change : change), inside) -> { Scheme.path = inside; text = change.after }) changes))
+            in
+            List.iter (fun (_, inside) -> Hashtbl.remove server.versions inside) changes;
+            match answered with
+            | Ok Done -> Lwt.return (Ok ())
+            | Ok Unsupported -> Lwt.map all (parallel (fun (change, _) -> placed workspace change) changes)
+            | Error (`Tools (Unavailable why)) ->
+                Lwt.return (Error (`Tools (Unavailable (why ^ "; nothing was written there, try again later"))))
+            | Error _ as failed -> Lwt.return failed
+            | Ok (Listing _ | Contents _ | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unavailable _) ->
+                Lwt.return (unexpected first))
+          servers
       in
-      let* local = applied local in
-      match local with
+      match all served with
       | Error _ as failure -> Lwt.return failure
       | Ok () ->
-          let+ served = parallel (placed workspace) served in
-          List.fold_left (fun outcome written -> Result.bind outcome (fun () -> written)) (Ok ()) served
+          let rec applied = function
+            | [] -> Lwt.return (Ok ())
+            | change :: rest -> (
+                let* written = placed workspace change in
+                match written with Ok () -> applied rest | Error _ as failure -> Lwt.return failure)
+          in
+          applied local
 
 type fetched = { status : int; body : string }
 type request = Get | Post of string

@@ -322,7 +322,12 @@ and why (a `Tools.Cut` note). A write or an edit is staged in the overlay like a
 server sees it only when the person approves the diff and `Tools.commit` asks `Write` or `Remove`,
 after checking that the file is still what the overlay started from: by `Stat` against the version
 kept from the read, or, when there is none or the server does not answer `Stat`, by reading it
-again. A grep's reads and a commit's checks and writes to a server go eight at a time. `Missing` is
+again. Then each server gets one `Commit [{ path; text }]` with all its files (`text = None`
+removes one), which it applies whole or not at all (R-T180); a server that answers `Unsupported`
+gets a `Write` or a `Remove` per file instead. Served roots are written before the project's
+files, so a server that cannot be reached leaves the project untouched too; a commit that spans
+two servers is whole on each, not across them. A grep's reads and a commit's checks and per-file
+writes to a server go eight at a time. `Missing` is
 a missing file, `Refused why` is `Denied` with the reason, and a server that raises is refused the
 same way. `Unavailable why` (a remote server whose link dropped) is `Tools.Unavailable`: the
 program sees `Conflict "…: the mount is offline: why; try again later"`, a grep fails the same way

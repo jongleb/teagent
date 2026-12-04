@@ -176,7 +176,10 @@ compile after 4 rounds."
 So `npm install`, `dune build` or a script that deletes files can run, and you still see every
 file they touched in the diff before anything reaches your disk. Changes inside folders whose
 name starts with `.`, and inside `_build` and `node_modules`, are not collected: they are build
-leftovers and stay in the copy.
+leftovers and stay in the copy. Nor is a file your project's git ignores and does not track,
+such as a binary a test build left in `src/`: the command's output ends with
+`teagent: not kept, because git ignores them: …`. The project's own ignore rules decide, not the
+copy's, so a command cannot hide its changes by editing them.
 
 If neither `sandbox-exec` nor `bwrap` is on the machine, the command does not run and the
 program sees exit code 126 with a message to use `--shell open`. On Linux, install the

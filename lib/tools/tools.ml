@@ -1160,7 +1160,33 @@ let contained workspace staged command =
                             Some { path; before = Result.to_option original; after = None })
                       untouched
                   in
-                  Lwt.return (done_, written @ deleted)
+                  let changed = written @ deleted in
+                  let+ ignored =
+                    match changed with
+                    | [] -> Lwt.return []
+                    | _ :: _ ->
+                        Lwt.catch
+                          (fun () ->
+                            let+ listed =
+                              Lwt_process.pmap ~cwd:workspace.root ~stderr:`Dev_null
+                                ( "git",
+                                  [| "git"; "-c"; "core.fsmonitor="; "check-ignore"; "--stdin"; "-z" |] )
+                                (String.concat "\000" (List.map (fun (change : change) -> (change.path :> string)) changed)
+                                ^ "\000")
+                            in
+                            List.filter (fun path -> path <> "") (String.split_on_char '\000' listed))
+                          (fun _ -> Lwt.return [])
+                  in
+                  (match ignored with
+                  | [] -> (done_, changed)
+                  | _ :: _ ->
+                      ( {
+                          done_ with
+                          out =
+                            done_.out ^ "\nteagent: not kept, because git ignores them: "
+                            ^ String.concat ", " ignored ^ "\n";
+                        },
+                        List.filter (fun (change : change) -> not (List.mem (change.path :> string) ignored)) changed ))
               | code ->
                   refused
                     (Printf.sprintf "Could not clone the workspace %s (cp exited with %d)%s"

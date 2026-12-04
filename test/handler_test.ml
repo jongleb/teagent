@@ -740,6 +740,19 @@ let () =
             Some
               (Printf.sprintf "harvest: caches, a no-op rewrite or the sandbox path leaked: [%s] %S%s"
                  (String.concat ", " paths) out (if left then " (empty folder left)" else "")));
+        (let workspace = fresh () in
+         List.iter
+           (fun (path, text) -> Out_channel.with_open_text (Filename.concat workspace path) (fun channel -> Out_channel.output_string channel text))
+           [ (".gitignore", "*.exe\nbuild/\n"); ("old.exe", "old\n"); ("kept.exe", "kept\n") ];
+         let made = Sys.command (Printf.sprintf "cd %s && git init -q && git add -f kept.exe" (Filename.quote workspace)) in
+         let ran, written =
+           Lwt_main.run
+             (Tools.contained (Tools.at workspace) []
+                "printf a > cli.exe && mkdir build && printf b > build/out && printf c > src.ml && printf d > kept.exe && rm old.exe")
+         in
+         match (made, List.sort compare (List.map (fun (change : Tools.change) -> (change.path :> string)) written)) with
+         | 0, [ "kept.exe"; "src.ml" ] when Str.string_match (Str.regexp ".*git ignores them: build/out, cli.exe, old.exe") (String.concat " " (String.split_on_char (Char.chr 10) ran.out)) 0 -> None
+         | _, paths -> Some ("harvest: files git ignores were staged, or tracked ones dropped: [" ^ String.concat ", " paths ^ "] " ^ ran.out));
         (let lines pattern text =
            List.map (fun (found : Tools.found) -> found.line) (Tools.search ~pattern ~glob:"**" ~path:"a.py" text)
          in

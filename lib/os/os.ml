@@ -381,7 +381,8 @@ let moved directory os =
 
 let bound os root = ({ os with roots = os.roots @ [ root ] }, Tools.Root.path root)
 let binding name directory os = Result.map (bound os) (Tools.rooted (workspace os) ~name directory)
-let serving name answer os = Result.map (bound os) (Tools.served (workspace os) ~name answer)
+let rooting (root : Tools.Root.t) os = Result.map (fun _ -> bound os root) (Tools.unbound (workspace os) root.name)
+let serving name answer os = Result.bind (Tools.served ~name answer) (fun root -> rooting root os)
 
 let table os =
   let missing =

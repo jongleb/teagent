@@ -325,7 +325,10 @@ a missing file, `Refused why` is `Denied` with the reason, and a server that rai
 same way. `Unavailable why` (a remote server whose link dropped) is `Tools.Unavailable`: the
 program sees `Conflict "…: the mount is offline: why; try again later"`, a grep fails the same way
 rather than finding less, and a commit writes nothing and says to try again later, never that the
-file changed. A contained shell does not see a served root, as it sees no root. A property test
+file changed. A contained shell does not see a served root, as it sees no root. Each `Os.serving` makes a new
+root, and `Os.within` takes a child's served root as its parent's only when it is the same one: a
+host that builds the OSes of a parent and a child apart makes the root once with
+`Tools.served ~name answer` and mounts it in each with `Os.rooting root os` (R-T179). A property test
 checks that a served root reads, writes, removes and greps like the folder its program keeps; a
 second test checks a remote server: one `Search` per grep, `Stat` and `Write` alone on commit, and
 the offline answers.

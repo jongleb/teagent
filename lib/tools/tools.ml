@@ -116,22 +116,24 @@ let directories workspace =
     (fun (root : Root.t) -> match root.backing with Directory directory -> Some directory | Served _ -> None)
     workspace.roots
 
-let named workspace name =
-  match (place ("/" ^ name), List.exists (fun (root : Root.t) -> String.equal root.name name) workspace.roots) with
-  | `Project, _ -> Error (name ^ " is not a name for a root: write it as lowerCamelCase")
-  | `Root _, true -> Error ("two roots are called " ^ name)
-  | `Root _, false -> Ok name
+let named name =
+  match place ("/" ^ name) with
+  | `Project -> Error (name ^ " is not a name for a root: write it as lowerCamelCase")
+  | `Root _ -> Ok name
 
-let served workspace ~name answer =
-  Result.map
-    (fun name -> { Root.name; backing = Served { answer; versions = Hashtbl.create 64 } })
-    (named workspace name)
+let unbound workspace name =
+  match List.exists (fun (root : Root.t) -> String.equal root.name name) workspace.roots with
+  | true -> Error ("two roots are called " ^ name)
+  | false -> Ok name
+
+let served ~name answer =
+  Result.map (fun name -> { Root.name; backing = Served { answer; versions = Hashtbl.create 64 } }) (named name)
 
 let rooted workspace ~name directory =
   let apart one other =
     not (String.equal one other || String.starts_with ~prefix:(one ^ "/") other || String.starts_with ~prefix:(other ^ "/") one)
   in
-  match named workspace name with
+  match Result.bind (named name) (unbound workspace) with
   | Error _ as refused -> refused
   | Ok name -> (
       let rec real directory =

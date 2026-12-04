@@ -62,7 +62,8 @@ type withheld = { path : Path.t; except : Path.t list  (** Each relative to [pat
 
 val at : string -> t
 val rooted : t -> name:string -> string -> (Root.t, string) result
-val served : t -> name:string -> (Scheme.request -> Scheme.response Lwt.t) -> (Root.t, string) result
+val served : name:string -> (Scheme.request -> Scheme.response Lwt.t) -> (Root.t, string) result
+val unbound : t -> string -> (string, string) result
 val binding : Root.t list -> t -> t
 val withholding : withheld list -> t -> t
 val limited : limits -> t -> t

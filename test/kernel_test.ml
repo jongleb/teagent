@@ -2862,6 +2862,21 @@ let () =
                    (match after with Contents { text; _ } -> String.escaped text | _ -> "no contents")
                    (match stopped with Refused why -> why | _ -> "answered")
                    (match tasked with Refused why -> why | _ -> "answered")) );
+      ( "one served root mounts in OSes built apart, and a child of one may run in the other",
+        fun () ->
+          let answer _ = Lwt.return Scheme.Unsupported in
+          let root = Result.get_ok (Tools.served ~name:"scratch" answer) in
+          let mounted os = Result.map fst (Os.rooting root os) in
+          let parent = mounted (Os.granted "/p" ~net:[]) and child = mounted (Os.granted "/p" ~net:[] ~apis:[]) in
+          let served os = Result.get_ok (Result.map fst (Os.serving "scratch" answer os)) in
+          match
+            ( Result.bind parent (fun parent -> Result.bind child (Os.within ~parent)),
+              Os.within ~parent:(served (Os.granted "/p" ~net:[])) (served (Os.granted "/p" ~net:[])),
+              Result.bind parent (Os.rooting root),
+              Tools.served ~name:"Not a name" answer )
+          with
+          | Ok _, Error _, Error twice, Error _ when holds "two roots are called scratch" twice -> ()
+          | _ -> failwith "a root built once did not mount in two OSes as the same root" );
       ( "a remote mount searches once, commits by version without reading back, and says when it is offline",
         fun () ->
           let files = Hashtbl.create 8 and versions = Hashtbl.create 8 and clock = ref 0 in

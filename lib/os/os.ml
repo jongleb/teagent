@@ -24,8 +24,11 @@ type view = {
   handles : (string * Kernel.Handle.t) list;
 }
 
+type home = Granted | Moved of string
+
 type t = {
   root : string;
+  home : home;
   roots : Tools.Root.t list;
   allows : view;
   skills : Lang.Skill.t list;
@@ -51,6 +54,7 @@ let granted ?(apis = []) root ~net =
     skills = [];
     saved = [];
     rules = [];
+    home = Granted;
   }
 
 let taught skills os = { os with skills = os.skills @ skills }
@@ -343,6 +347,17 @@ let workspace os =
     }
     (Tools.binding os.roots (Tools.at os.root))
 
+let moved directory os =
+  let apart one other =
+    not (String.equal one other || String.starts_with ~prefix:(one ^ "/") other || String.starts_with ~prefix:(other ^ "/") one)
+  in
+  match Unix.realpath directory with
+  | exception Unix.Unix_error _ -> Error ("there is no directory " ^ directory)
+  | real when not (Sys.is_directory real) -> Error (directory ^ " is not a directory")
+  | real when List.for_all (fun (root : Tools.Root.t) -> apart real root.directory) os.roots ->
+      Ok { os with root = real; home = Moved os.root }
+  | _ -> Error (directory ^ " overlaps a root the OS binds")
+
 let binding name directory os =
   Result.map
     (fun root -> ({ os with roots = os.roots @ [ root ] }, Tools.Root.path root))
@@ -463,7 +478,10 @@ let within ~parent os =
   let wider =
     List.filter_map Fun.id
       [
-        (match String.equal parent.root os.root with true -> None | false -> Some "it works in another directory");
+        (match (String.equal parent.root os.root, os.home) with
+        | true, _ -> None
+        | false, Moved from when String.equal from parent.root -> None
+        | false, (Moved _ | Granted) -> Some "it works in another directory, not one moved to from the parent's");
         (match List.filter (fun (_, call) -> List.mem call asked.offers && not (List.mem call held.offers)) calls with
         | [] -> None
         | extra -> Some ("it offers calls the parent does not: " ^ String.concat ", " (List.map fst extra)));

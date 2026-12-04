@@ -69,6 +69,12 @@ let () = Job.kill maker "Stopped by the person"
 
 - `Job.child` refuses an OS wider than its parent's (`Os.within` says why) and caps each limit at
   the parent's. Every charge counts against the job and every job above it.
+- A child may work in another directory, such as a git worktree of the parent's (R-T173):
+  `Os.moved worktree parent_os` is the parent's OS working there, and the host vouches for the
+  directory by moving it. `Job.child goal (Os.only [ Bash; Read ] moved)` is then accepted; an OS
+  granted in that directory from scratch, or moved from another one, is not. The directory must
+  exist and overlap no root the OS binds. A session under the child works in the worktree, and
+  its steps and commands are charged to the goal's job as they happen.
 - The session uses the job's OS in place of `world.os`. It charges interpreter steps and each
   shell command to the job.
 - Tokens are the model server's to charge. `Server.Model.served ~longest turn` wraps the host's

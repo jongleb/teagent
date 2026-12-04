@@ -28,6 +28,7 @@ val narrowed : Yojson.Safe.t -> t -> (t, string) result
 val binding : string -> string -> t -> (t * Tools.Path.t, string) result
 val granting : (string * Kernel.Handle.t) list -> t -> (t, string) result
 val keeping : string list -> t -> t
+val moved : string -> t -> (t, string) result
 val within : parent:t -> t -> (t, string) result
 
 (** What an OS allows, to read; building one this way gives no OS. *)

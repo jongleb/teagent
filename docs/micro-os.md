@@ -302,7 +302,10 @@ before.
 
 A job (`Job.t`) is a node of a tree: an OS, a quota of steps, tokens, seconds and shell commands,
 and the jobs under it. `Job.child` refuses an OS wider than its parent's and caps each limit at
-the parent's. Every charge counts against the job and every job above it. A job ends when it is
+the parent's. The one difference it allows is the directory: an OS that `Os.moved` took from the
+parent's to another directory, such as a worktree of it, may be a child's, since the host
+vouched for that directory by moving it (R-T173); a property test checks that no other directory
+passes. Every charge counts against the job and every job above it. A job ends when it is
 killed, when it or a job above it goes past a quota, or when its seconds run out, and its subtree
 ends with it.
 

@@ -1637,6 +1637,55 @@ let () =
               && List.mem (Driver.Ran "main finished with:\n\"missing/x\"") (logged events)
               && In_channel.with_open_text (Filename.concat folder "a/b.txt") In_channel.input_all = "x"
               && Result.is_error (Os.binding "inner" (inside "project/new/dir") plain)) );
+      ( "a child job works in a directory moved to from its parent's, and in no other",
+        fun () ->
+          property "a child job works in a directory moved to from its parent's, and in no other" ~count:30
+            QCheck2.Gen.(list_size (int_bound 4) (int_bound 3))
+            (fun steps ->
+              let base, parent = walled () in
+              let inside = Filename.concat base in
+              Sys.mkdir (inside "worktree") 0o755;
+              Sys.mkdir (inside "another") 0o755;
+              Out_channel.with_open_text (inside "worktree/only.txt") (fun channel -> Out_channel.output_string channel "HERE");
+              let narrowed os =
+                List.fold_left
+                  (fun os step ->
+                    match step with
+                    | 0 -> Os.only [ Os.Run ] os
+                    | 1 -> Os.mounting [ (path "src", Tools.Hidden) ] os
+                    | 2 -> Os.keeping [ "layer" ] os
+                    | _ -> Os.reading [ "/usr" ] os)
+                  os steps
+              in
+              let goal = unlimited parent in
+              let moved = Result.get_ok (Os.moved (inside "worktree") parent) in
+              let agent = Job.child goal ~journal:Job.Journal.unkept (narrowed moved) Job.Quota.unlimited in
+              let source = program "String" "readIn project \"only.txt\"" in
+              let charged =
+                Result.fold ~error:(fun _ -> false)
+                  ~ok:(fun agent ->
+                    let os = Job.os agent in
+                    match List.mem 2 steps with
+                    | true -> true
+                    | false ->
+                        let report, events = within agent (talking os source (Handler.staged (Os.workspace os) Handler.Open)) in
+                        report.ending = Ok "Done."
+                        && List.mem (Driver.Ran "main finished with:\n\"HERE\"") (logged events)
+                        && Job.left goal Steps < Job.left (unlimited parent) Steps
+                        && Result.is_ok
+                             (Job.child agent ~journal:Job.Journal.unkept
+                                (Result.get_ok (Os.moved (inside "another") os))
+                                Job.Quota.unlimited))
+                  agent
+              in
+              charged
+              && Result.is_error (Job.child goal ~journal:Job.Journal.unkept (Os.granted (inside "worktree") ~net:[]) Job.Quota.unlimited)
+              && Result.is_error
+                   (Job.child goal ~journal:Job.Journal.unkept
+                      (Result.get_ok (Os.moved (inside "another") moved))
+                      Job.Quota.unlimited)
+              && Result.is_error (Os.moved (inside "widgets/sub") parent)
+              && Result.is_error (Os.moved (inside "nowhere") parent)) );
       ( "a kill always settles a blocked receive in the journal",
         fun () ->
           property "a kill always settles a blocked receive in the journal" ~count:60

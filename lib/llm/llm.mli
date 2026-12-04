@@ -15,7 +15,12 @@ type t =
 (** Who said a message. *)
 type role = User | Assistant
 
-type message = { role : role; text : string }
+(** A piece of a message. *)
+type part =
+  | Text of string
+  | Image of { media : string; data : string }  (** [data] is base64, of the type [media], such as [image/png]. *)
+
+type message = { role : role; parts : part list }
 
 (** Why a completion failed, after retries. *)
 type error =

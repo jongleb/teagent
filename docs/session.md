@@ -144,6 +144,20 @@ let handler =
 - A call outside the ceiling is refused before `person` is ever asked: a file call fails with
   `Denied`, a driver call with the driver's refusal, `grep` finds nothing and `shell` exits 126.
 
+## Images
+
+A model's message is a list of parts (R-T160): `{ role; parts = [ Text "…"; Image { media; data } ] }`,
+with `data` in base64. teagent's Anthropic client sends an image as an `image` block and the
+OpenAI-compatible one as an `image_url` part with a data URL; a message of one text part goes out
+as plain text, as before.
+
+A program shows the model a picture by returning it: any string in its result, in a record, a
+list or JSON, that is a data URL of a PNG, JPEG, GIF or WebP (`data:image/png;base64,…`)
+becomes an image part of the next message, and the text says `<image 1>` in its place. So a host
+whose call answers a screenshot as a data URL, such as `design.screenshot`, needs nothing more:
+the agent's program returns it and the model sees it. The log keeps the placeholder in `Ran`;
+the picture itself is in the logged answer of the call, so a replay and a resume show it again.
+
 ## Text from outside
 
 `world.person` gets a `Device.question`. A `Plain` one the host may answer from a remembered

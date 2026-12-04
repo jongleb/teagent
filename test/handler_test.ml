@@ -49,6 +49,7 @@ let () =
     | Handler.Stopped _ -> Some (name ^ ": stopped early")
     | Handler.Reached _ -> Some (name ^ ": reached a hole")
   in
+  let heard = ref "" in
   let judging_port =
     let socket = Lwt_unix.socket PF_INET SOCK_STREAM 0 in
     Lwt_main.run (Lwt_unix.bind socket (ADDR_INET (Unix.inet_addr_loopback, 0)));
@@ -67,6 +68,7 @@ let () =
               Lwt.bind (Lwt_io.read_line input) (fun _ ->
                   Lwt.bind (headers 0) (fun length ->
                       Lwt.bind (Lwt_io.read ~count:length input) (fun body ->
+                          heard := body;
                           let reply =
                             Yojson.Safe.to_string
                               (`Assoc
@@ -103,6 +105,31 @@ let () =
   let failures =
     List.filter_map Fun.id
       [
+        (let asked =
+           Lwt_main.run
+             (Llm.answered ~limit:Llm.longest
+                (Llm.Openai_compatible { url = Printf.sprintf "http://127.0.0.1:%d/v1" judging_port; key = None; model = "stub" })
+                ~system:"Look."
+                [ { role = User; parts = [ Text "What is on it?"; Image { media = "image/png"; data = "iVBORw0K" } ] } ])
+         in
+         match (asked, Yojson.Safe.from_string !heard) with
+         | Ok _, json -> (
+             match Yojson.Safe.Util.(member "messages" json |> to_list) with
+             | [ _; user ] -> (
+                 match Yojson.Safe.Util.member "content" user with
+                 | `List
+                     [
+                       `Assoc [ ("type", `String "text"); ("text", `String "What is on it?") ];
+                       `Assoc
+                         [
+                           ("type", `String "image_url");
+                           ("image_url", `Assoc [ ("url", `String "data:image/png;base64,iVBORw0K") ]);
+                         ];
+                     ] ->
+                     None
+                 | content -> Some ("images: the user message went out as " ^ Yojson.Safe.to_string content))
+             | _ -> Some "images: the request has no user message")
+         | Error _, _ -> Some "images: the stub did not answer");
         (let workspace = fresh () in
          match
            started

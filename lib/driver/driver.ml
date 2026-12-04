@@ -192,11 +192,11 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
     found 0
   in
   let shown value =
+    let value, images = Value.pictured value in
     let text = Tools.redacted (Value.to_elm value) and limit = 20_000 in
-    if String.length text <= limit then text
-    else
-      Printf.sprintf "%s… (%d more characters cut)" (String.sub text 0 limit)
-        (String.length text - limit)
+    ( (if String.length text <= limit then text
+       else Printf.sprintf "%s… (%d more characters cut)" (String.sub text 0 limit) (String.length text - limit)),
+      images )
   in
   let settled overlay =
     let outside, inside =
@@ -297,7 +297,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
   let executed history run =
     let refused history = function
       | `Discarded -> Error Discarded
-      | `Conflicted reason -> Ok (history, "The changes could not be applied: " ^ reason)
+      | `Conflicted reason -> Ok (history, "The changes could not be applied: " ^ reason, [])
     in
     let rec ran history run =
       let* went =
@@ -306,34 +306,38 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
       match went with
       | Error problem -> Lwt.return (refused history problem)
       | Ok (outcome, overlay) -> (
-          let dropped history text =
+          let dropped ?(images = []) history text =
             Lwt.return
               (Ok
                  ( history,
-                   match Handler.Overlay.changes overlay with
+                   (match Handler.Overlay.changes overlay with
                    | [] -> text
-                   | _ :: _ -> text ^ "\n\nmain did not succeed, so nothing it changed was written." ))
+                   | _ :: _ -> text ^ "\n\nmain did not succeed, so nothing it changed was written."),
+                   images ))
           in
-          let finished history text =
+          let finished history (text, images) =
             Lwt.map
               (Result.fold
                  ~ok:(fun withheld ->
                    Ok
                      ( history,
-                       match withheld with
-                       | [] -> text
+                       (match withheld with
+                       | [] -> "main finished with:\n" ^ text
                        | _ :: _ ->
-                           text
+                           "main finished with:\n" ^ text
                            ^ "\n\nNot written, because other programs run them outside the \
                               sandbox and the person did not allow it: "
                            ^ String.concat ", "
-                               (List.map (fun (path : Tools.Path.t) -> (path :> string)) withheld) ))
+                               (List.map (fun (path : Tools.Path.t) -> (path :> string)) withheld)),
+                       images ))
                  ~error:(refused history))
               (settled overlay)
           in
           match outcome with
-          | Finished (Ok value) -> finished history ("main finished with:\n" ^ shown value)
-          | Finished (Error (`Failed value)) -> dropped history ("main failed with:\n" ^ shown value)
+          | Finished (Ok value) -> finished history (shown value)
+          | Finished (Error (`Failed value)) ->
+              let text, images = shown value in
+              dropped ~images history ("main failed with:\n" ^ text)
           | Finished (Error ((`Interp _ | `Exhausted) as stop)) -> dropped history (Run.stopped stop)
           | Unfillable reason -> dropped history reason
           | Reached hole ->
@@ -344,7 +348,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                 | Error `Silent -> Lwt.return (Error (Open_hole (Run.question hole)))
                 | Ok text -> (
                     let* () = on (Filled { hole = Run.description hole; reply = text }) in
-                    let history = history @ [ { Llm.role = Assistant; text } ] in
+                    let history = history @ [ { Llm.role = Assistant; parts = [ Text text ] } ] in
                     let again problem =
                       match round >= 4 with
                       | true ->
@@ -358,7 +362,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                             @ [
                                 {
                                   Llm.role = User;
-                                  text = problem ^ "\n\nSend the expression for the hole again.";
+                                  parts = [ Text (problem ^ "\n\nSend the expression for the hole again.") ];
                                 };
                               ])
                             (round + 1)
@@ -381,9 +385,8 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                 @ [
                     {
                       Llm.role = User;
-                      text =
-                        Run.question hole
-                        ^ "\n\nReply with one ```elm block holding only that expression.";
+                      parts =
+                        [ Text (Run.question hole ^ "\n\nReply with one ```elm block holding only that expression.") ];
                     };
                   ])
                 1)
@@ -407,12 +410,15 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
             replied
               (history
               @ [
-                  { Llm.role = Assistant; text };
+                  { Llm.role = Assistant; parts = [ Text text ] };
                   {
                     Llm.role = User;
-                    text =
-                      "You have not looked at the workspace yet, so that answer is a guess. \
-                       Write a program that finds out, then answer from what it returns.";
+                    parts =
+                      [
+                        Text
+                          "You have not looked at the workspace yet, so that answer is a guess. \
+                           Write a program that finds out, then answer from what it returns.";
+                      ];
                   };
                 ])
               rounds runs `Nudged round previous
@@ -421,7 +427,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
             Lwt.return { ending = Ok text; rounds = List.rev rounds }
         | Some source, _, _ -> (
             let* () = on (Wrote text) in
-            let history = history @ [ { Llm.role = Assistant; text } ] in
+            let history = history @ [ { Llm.role = Assistant; parts = [ Text text ] } ] in
             match Lang.module_name source with
             | Some "Main" | None -> (
             match Run.compiled (Os.table !os) source with
@@ -435,14 +441,17 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                   @ [
                       {
                         Llm.role = User;
-                        text =
-                          (match previous with
-                          | Some earlier when String.equal earlier source ->
-                              "This is the same program you sent before, so the compiler \
-                               rejects it the same way. Change it.\n\n"
-                          | Some _ | None -> "")
-                          ^ "The program does not compile:\n\n" ^ report
-                          ^ "\n\nSend the whole corrected program.";
+                        parts =
+                          [
+                            Text
+                              ((match previous with
+                               | Some earlier when String.equal earlier source ->
+                                   "This is the same program you sent before, so the compiler \
+                                    rejects it the same way. Change it.\n\n"
+                               | Some _ | None -> "")
+                              ^ "The program does not compile:\n\n" ^ report
+                              ^ "\n\nSend the whole corrected program.");
+                          ];
                       };
                     ])
                   rounds runs nudged (round + 1) (Some source)
@@ -451,31 +460,33 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                   let* cleared = cleared run in
                   match cleared with
                   | Ok run -> executed history run
-                  | Error refusal -> Lwt.return (Ok (history, refusal))
+                  | Error refusal -> Lwt.return (Ok (history, refusal, []))
                 in
                 match result with
                 | Error stop -> Lwt.return { ending = Error stop; rounds = List.rev (round :: rounds) }
-                | Ok (history, result) ->
+                | Ok (history, result, images) ->
                     let* () = on (Ran result) in
                     conversation
                       (history
                       @ [
                           {
                             Llm.role = User;
-                            text =
-                              result
-                              ^ Option.fold
-                                  ~none:
-                                    "\n\nIf the task is done, reply in plain text without a \
-                                     program, and state the facts you found: names, paths, \
-                                     numbers. Otherwise send the next program."
-                                  ~some:(fun _ ->
-                                    "\n\nYou already ran this same program and got this same \
-                                     result, so running it again will not help. The task is:\n\n"
-                                    ^ task
-                                    ^ "\n\nWrite a different program, or answer in plain text \
-                                       from what you found.")
-                                  (List.find_opt (fun run -> run = (source, result)) runs);
+                            parts =
+                              Text
+                                (result
+                                ^ Option.fold
+                                    ~none:
+                                      "\n\nIf the task is done, reply in plain text without a \
+                                       program, and state the facts you found: names, paths, \
+                                       numbers. Otherwise send the next program."
+                                    ~some:(fun _ ->
+                                      "\n\nYou already ran this same program and got this same \
+                                       result, so running it again will not help. The task is:\n\n"
+                                      ^ task
+                                      ^ "\n\nWrite a different program, or answer in plain text \
+                                         from what you found.")
+                                    (List.find_opt (fun run -> run = (source, result)) runs))
+                              :: List.map (fun ({ media; data } : Value.image) -> Llm.Image { media; data }) images;
                           };
                         ])
                       (round :: rounds) ((source, result) :: runs) nudged))
@@ -494,7 +505,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                           "Saved " ^ name ^ ". Programs import it with `import " ^ name
                           ^ "`, in this session and later ones.")
                 in
-                conversation (history @ [ { Llm.role = User; text = note } ]) (round :: rounds) runs nudged))
+                conversation (history @ [ { Llm.role = User; parts = [ Text note ] } ]) (round :: rounds) runs nudged))
   in
   let rec written author previous rounds =
     let* authored =
@@ -516,18 +527,18 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
             let* result =
               let* cleared = cleared run in
               match cleared with
-              | Ok run -> executed [ { Llm.role = User; text = task } ] run
-              | Error refusal -> Lwt.return (Ok ([], refusal))
+              | Ok run -> executed [ { Llm.role = User; parts = [ Text task ] } ] run
+              | Error refusal -> Lwt.return (Ok ([], refusal, []))
             in
             match result with
             | Error stop -> Lwt.return { ending = Error stop; rounds = List.rev (1 :: rounds) }
-            | Ok (_, result) ->
+            | Ok (_, result, _) ->
                 let* () = on (Ran result) in
                 written author (Returned result) (1 :: rounds)))
   in
   let* report =
     match author with
-    | None -> conversation [ { Llm.role = User; text = task } ] [] [] `Not_nudged
+    | None -> conversation [ { Llm.role = User; parts = [ Text task ] } ] [] [] `Not_nudged
     | Some author -> written author Begun []
   in
   let+ () = match report.ending with Error stop -> on (Ended (explained stop)) | Ok _ -> Lwt.return_unit in

@@ -8,7 +8,8 @@ type t =
   | Openai_compatible of { url : string; key : string option; model : string }
 
 type role = User | Assistant
-type message = { role : role; text : string }
+type part = Text of string | Image of { media : string; data : string }
+type message = { role : role; parts : part list }
 
 type error =
   | Status of { code : int; body : string }
@@ -99,13 +100,13 @@ let answered provider ~limit ~system messages =
         | _ -> 0)
     | _ -> 0
   in
-  let turns =
+  let turns block =
     List.map
-      (fun { role; text } ->
+      (fun { role; parts } ->
         `Assoc
           [
             ("role", `String (match role with User -> "user" | Assistant -> "assistant"));
-            ("content", `String text);
+            ("content", match parts with [ Text text ] -> `String text | parts -> `List (List.map block parts));
           ])
       messages
   in
@@ -128,7 +129,17 @@ let answered provider ~limit ~system messages =
               ("model", `String model);
               ("max_tokens", `Int limit);
               ("system", `String system);
-              ("messages", `List turns);
+              ( "messages",
+                `List
+                  (turns (function
+                    | Text text -> `Assoc [ ("type", `String "text"); ("text", `String text) ]
+                    | Image { media; data } ->
+                        `Assoc
+                          [
+                            ("type", `String "image");
+                            ( "source",
+                              `Assoc [ ("type", `String "base64"); ("media_type", `String media); ("data", `String data) ] );
+                          ])) );
               ( "output_config",
                 `Assoc
                   [
@@ -186,7 +197,14 @@ let answered provider ~limit ~system messages =
                ( "messages",
                  `List
                    (`Assoc [ ("role", `String "system"); ("content", `String system) ]
-                   :: turns) );
+                   :: turns (function
+                        | Text text -> `Assoc [ ("type", `String "text"); ("text", `String text) ]
+                        | Image { media; data } ->
+                            `Assoc
+                              [
+                                ("type", `String "image_url");
+                                ("image_url", `Assoc [ ("url", `String ("data:" ^ media ^ ";base64," ^ data)) ]);
+                              ])) );
              ]
             @ match limit < longest with true -> [ ("max_tokens", `Int limit) ] | false -> []),
           fun (json : Yojson.Safe.t) ->

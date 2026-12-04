@@ -450,7 +450,7 @@ let () =
            at 0
          in
          let last (history : Llm.message list) =
-           Option.fold ~none:"" ~some:(fun (message : Llm.message) -> message.text)
+           Option.fold ~none:"" ~some:(fun (message : Llm.message) -> String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts))
              (List.nth_opt (List.rev history) 0)
          in
          match stubborn with
@@ -488,7 +488,7 @@ let () =
            at 0
          in
          let last (history : Llm.message list) =
-           Option.fold ~none:"" ~some:(fun (message : Llm.message) -> message.text)
+           Option.fold ~none:"" ~some:(fun (message : Llm.message) -> String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts))
              (List.nth_opt (List.rev history) 0)
          in
          match nested with
@@ -806,6 +806,53 @@ let () =
               ("flow: content of a file left without the person, a constant URL was held, or \
                 replay differs: "
               ^ String.concat "; " asked ^ " / " ^ ran));
+        (let workspace = fresh () in
+         Out_channel.with_open_text (Filename.concat workspace "shot.txt") (fun channel ->
+             Out_channel.output_string channel "data:image/png;base64,iVBORw0KGgo=");
+         let seen = ref [] and replies =
+           ref
+             [
+               fenced
+                 "module Main exposing (main)\n\nimport Agent exposing (..)\n\n\n\
+                  main : Task IoErr { note : String, see : String }\nmain =\n\
+                 \    read \"shot.txt\" |> map (\\shot -> { note = \"look\", see = shot })\n";
+               "Done.";
+             ]
+         in
+         let world : Driver.world =
+           {
+             ask =
+               (fun ~system:_ history ->
+                 seen := history;
+                 match !replies with
+                 | reply :: rest ->
+                     replies := rest;
+                     Lwt.return (Ok { Llm.text = reply; usage = Llm.unused })
+                 | [] -> Lwt.return (Error (`Llm (Llm.Transport "no more replies"))));
+             approve = (fun _ -> Lwt.return Driver.Apply);
+             person = (fun _ -> Lwt.return Device.Declines);
+             handler = Handler.staged (Tools.at workspace) Handler.Open;
+             commit = Tools.commit (Tools.at workspace);
+             keep = Tools.keep (Tools.at workspace);
+             os = Os.granted workspace ~net:[];
+             recorded = [];
+           }
+         in
+         let report, events = collected world in
+         let replayed = collected (Driver.replayed (Os.granted workspace ~net:[]) events) in
+         let ran = List.find_map (function Driver.Ran text -> Some text | _ -> None) events in
+         let holds piece text =
+           match Str.search_forward (Str.regexp_string piece) text 0 with _ -> true | exception Not_found -> false
+         in
+         match (List.rev !seen, ran) with
+         | { Llm.parts = [ Text shown; Image { media = "image/png"; data = "iVBORw0KGgo=" } ]; _ } :: _, Some ran
+           when holds "<image 1>" shown && holds "<image 1>" ran && (not (holds "KGgo" shown)) && not (holds "KGgo" ran)
+                && replayed = (report, events) ->
+             None
+         | _ ->
+             Some
+               ("images: the shot did not reach the model as an image: "
+               ^ Option.value ~default:"no run" ran));
         (let laundered replies =
            let workspace = fresh () in
            let asked = ref [] and replies = ref replies in

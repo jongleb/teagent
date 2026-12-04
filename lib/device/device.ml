@@ -411,9 +411,12 @@ let judged turn argument =
                [
                  {
                    Llm.role = User;
-                   text =
-                     question ^ "\n\nAnswers:\n"
-                     ^ String.concat "\n" (List.map (fun answer -> "- " ^ answer) answers);
+                   parts =
+                     [
+                       Text
+                         (question ^ "\n\nAnswers:\n"
+                         ^ String.concat "\n" (List.map (fun answer -> "- " ^ answer) answers));
+                     ];
                  };
                ]))
   | _ -> Lwt.return (Error (failed "Model" "Unclear" "judge takes a question and a list of answers"))

@@ -21,7 +21,21 @@ module Model = struct
       | Exhausted counted -> `Exhausted counted
       | (Killed _ | Spent _ | Overtime) as ending -> `Killed (Job.explained ending)
     in
-    let bytes = List.fold_left (fun total (message : Llm.message) -> total + String.length message.text) 0 in
+    let written (message : Llm.message) =
+      String.concat ""
+        (List.map
+           (function
+             | Llm.Text text -> text
+             | Image { media; data } -> "<" ^ media ^ " " ^ Digest.to_hex (Digest.string data) ^ ">")
+           message.parts)
+    in
+    let bytes =
+      List.fold_left
+        (fun total (message : Llm.message) ->
+          total + String.length (written message)
+          + (3200 * List.length (List.filter (function Llm.Image _ -> true | Text _ -> false) message.parts)))
+        0
+    in
     let rec beyond before asked =
       match (before, asked) with
       | [], tail -> Some tail
@@ -52,7 +66,7 @@ module Model = struct
                                 (system
                                 :: List.concat_map
                                      (fun (message : Llm.message) ->
-                                       [ (match message.role with User -> "user" | Assistant -> "assistant"); message.text ])
+                                       [ (match message.role with User -> "user" | Assistant -> "assistant"); written message ])
                                      messages))))) );
               ];
         }

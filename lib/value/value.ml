@@ -154,6 +154,87 @@ let rec plain (value : t) =
   in
   (List.sort_uniq compare sources, value)
 
+(** A picture in a program's result, from a data URL such as [data:image/png;base64,...]. *)
+type image = { media : string; data : string  (** Base64. *) }
+
+let pictured value =
+  let decoded text =
+    List.find_map
+      (fun media ->
+        let prefix = "data:" ^ media ^ ";base64," in
+        match String.starts_with ~prefix text with
+        | true ->
+            let data = String.sub text (String.length prefix) (String.length text - String.length prefix) in
+            Option.map
+              (fun data -> { media; data })
+              (match
+                 String.length data > 0
+                 && String.for_all (function 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '+' | '/' | '=' -> true | _ -> false) data
+               with
+              | true -> Some data
+              | false -> None)
+        | false -> None)
+      [ "image/png"; "image/jpeg"; "image/gif"; "image/webp" ]
+  in
+  let rec cut images (value : t) =
+    let each images items =
+      let images, kept =
+        List.fold_left
+          (fun (images, kept) item ->
+            let images, item = cut images item in
+            (images, item :: kept))
+          (images, []) items
+      in
+      (images, List.rev kept)
+    in
+    let rec inside images (json : Yojson.Safe.t) =
+      match json with
+      | `String text ->
+          Option.fold ~none:(images, json)
+            ~some:(fun image -> (image :: images, `String (Printf.sprintf "<image %d>" (List.length images + 1))))
+            (decoded text)
+      | `List items ->
+          let images, items =
+            List.fold_left (fun (images, kept) item -> let images, item = inside images item in (images, item :: kept)) (images, []) items
+          in
+          (images, `List (List.rev items))
+      | `Assoc fields ->
+          let images, fields =
+            List.fold_left
+              (fun (images, kept) (key, item) -> let images, item = inside images item in (images, (key, item) :: kept))
+              (images, []) fields
+          in
+          (images, `Assoc (List.rev fields))
+      | `Null | `Bool _ | `Int _ | `Intlit _ | `Float _ -> (images, json)
+    in
+    match value with
+    | V_string text ->
+        Option.fold ~none:(images, value)
+          ~some:(fun image -> (image :: images, V_string (Printf.sprintf "<image %d>" (List.length images + 1))))
+          (decoded text)
+    | V_json held ->
+        let images, held = inside images held in
+        (images, V_json held)
+    | V_constr { constructor; arguments } ->
+        let images, arguments = each images arguments in
+        (images, V_constr { constructor; arguments })
+    | V_list items ->
+        let images, items = each images items in
+        (images, V_list items)
+    | V_tuple items ->
+        let images, items = each images items in
+        (images, V_tuple items)
+    | V_record fields ->
+        let images, values = each images (List.map snd fields) in
+        (images, V_record (List.combine (List.map fst fields) values))
+    | V_labelled { sources; value } ->
+        let images, value = cut images value in
+        (images, V_labelled { sources; value })
+    | V_number _ | V_char _ | V_bool _ | V_unit | V_closure _ | V_task _ -> (images, value)
+  in
+  let images, value = cut [] value in
+  (value, List.rev images)
+
 let rec to_elm (value : t) =
   let nested (value : t) =
     match value with

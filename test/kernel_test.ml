@@ -265,7 +265,7 @@ let () =
                  (Result.map (fun (reply : Llm.reply) ->
                       let read =
                         (String.length system
-                        + List.fold_left (fun total (message : Llm.message) -> total + String.length message.text) 0 messages)
+                        + List.fold_left (fun total (message : Llm.message) -> total + List.fold_left (fun total -> function Llm.Text text -> total + String.length text | Image _ -> total) 0 message.parts) 0 messages)
                         / 2
                         + 1
                       in
@@ -420,7 +420,7 @@ let () =
                limits := limit :: !limits;
                Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 5; output = 20 } }))
          in
-         let asked = [ { Llm.role = User; text = "abcdefgh" } ] in
+         let asked = [ { Llm.role = User; parts = [ Text "abcdefgh" ] } ] in
          let turned job = Lwt_main.run (Server.Model.turn model job ~system:"" asked) in
          let roomy = fresh_job 1000 and narrow = fresh_job 100 and spent = fresh_job 5 and stopped = fresh_job 1000 in
          let first = turned roomy in
@@ -1024,7 +1024,7 @@ let () =
               let answered job model =
                 List.map
                   (fun (text, _, _) ->
-                    ( Lwt_main.run (Server.Model.turn model job ~system:"Plan." [ { Llm.role = User; text } ]),
+                    ( Lwt_main.run (Server.Model.turn model job ~system:"Plan." [ { Llm.role = User; parts = [ Text text ] } ]),
                       Job.left job Tokens ))
                   turns
               in
@@ -1095,7 +1095,7 @@ let () =
                                Llm.unused with
                                cached = tokens system;
                                input =
-                                 List.fold_left (fun total (message : Llm.message) -> total + tokens message.text) 0 messages;
+                                 List.fold_left (fun total (message : Llm.message) -> total + tokens (String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts))) 0 messages;
                                output = limit;
                              };
                          }))
@@ -1106,12 +1106,12 @@ let () =
                 (List.mapi
                    (fun index (which, fresh, texts) ->
                      let added =
-                       List.mapi (fun at text -> { Llm.role = User; text = Printf.sprintf "%d.%d %s" index at text }) texts
+                       List.mapi (fun at text -> { Llm.role = User; parts = [ Text (Printf.sprintf "%d.%d %s" index at text) ] }) texts
                      in
                      let tail, asked =
                        match (fresh, conversations.(which)) with
-                       | 0, _ | _, [] -> (systems.(which) :: List.map (fun (message : Llm.message) -> message.text) added, added)
-                       | _, before -> (List.map (fun (message : Llm.message) -> message.text) added, before @ added)
+                       | 0, _ | _, [] -> (systems.(which) :: List.map (fun (message : Llm.message) -> String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts)) added, added)
+                       | _, before -> (List.map (fun (message : Llm.message) -> String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts)) added, before @ added)
                      in
                      conversations.(which) <- asked;
                      let _ = Lwt_main.run (Server.Model.turn model job ~system:systems.(which) asked) in
@@ -1143,7 +1143,7 @@ let () =
                           in
                           Lwt.return (Ok { Llm.text = "a"; usage }))
                     in
-                    let turned = Lwt_main.run (Server.Model.turn model job ~system:"" [ { Llm.role = User; text } ]) in
+                    let turned = Lwt_main.run (Server.Model.turn model job ~system:"" [ { Llm.role = User; parts = [ Text text ] } ]) in
                     Result.iter (fun (reply : Llm.reply) -> charged := !charged + reply.usage.input + reply.usage.output) turned;
                     turned)
                   turns
@@ -1287,7 +1287,7 @@ let () =
                 Server.Model.served ~longest:200 (fun ~system:_ ~limit _ ->
                     Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 51; output = min output limit } }))
               in
-              match Lwt_main.run (Server.Model.turn model gift ~system:(String.make 100 's') [ { Llm.role = User; text = "go" } ]) with
+              match Lwt_main.run (Server.Model.turn model gift ~system:(String.make 100 's') [ { Llm.role = User; parts = [ Text "go" ] } ]) with
               | Ok (reply : Llm.reply) ->
                   donation >= 53 && Job.left giver Tokens = 10_000 - 51 - reply.usage.output
                   && Lwt.state (Job.ended giver) = Sleep
@@ -1311,7 +1311,7 @@ let () =
                     | `Logging -> Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 51; output = min output limit } })
                     | `Cancelled | `Killed -> fst (Lwt.task ()))
               in
-              let turn = Server.Model.turn model agent ~system:(String.make 100 's') [ { Llm.role = User; text = "go" } ] in
+              let turn = Server.Model.turn model agent ~system:(String.make 100 's') [ { Llm.role = User; parts = [ Text "go" ] } ] in
               let held = Job.left goal Tokens in
               (match how with `Killed -> Job.kill agent "Stop" | `Cancelled | `Logging -> Lwt.cancel turn);
               let ended = Lwt_main.run (Lwt.catch (fun () -> Lwt.map (fun _ -> `Settled) turn) (fun _ -> Lwt.return `Raised)) in
@@ -1418,7 +1418,7 @@ let () =
             (fun text ->
               let job = unlimited (Os.granted "/w" ~net:[]) in
               let model = Server.Model.served ~longest:100 (fun ~system:_ ~limit:_ _ -> failwith "segfault") in
-              match Lwt_main.run (Server.Model.turn model job ~system:"Plan." [ { Llm.role = User; text } ]) with
+              match Lwt_main.run (Server.Model.turn model job ~system:"Plan." [ { Llm.role = User; parts = [ Text text ] } ]) with
               | Error (`Llm (Llm.Transport reason)) ->
                   holds "segfault" reason && Job.left job Tokens = max_int && Lwt.state (Job.ended job) = Sleep
               | _ -> false) );
@@ -2368,6 +2368,96 @@ let () =
           with
           | Ok (Error _), Ok (Error _), Error (`Interp (Interp.Too_large _)) -> ()
           | _ -> failwith "a canvas with a broken mesh was taken, or one past its space was drawn" );
+      ( "every image in a result is lifted out in order, and putting them back gives the result",
+        fun () ->
+          let open QCheck2.Gen in
+          let picture =
+            map2
+              (fun media data -> "data:" ^ media ^ ";base64," ^ data)
+              (oneof_list [ "image/png"; "image/jpeg"; "image/gif"; "image/webp" ])
+              (string_size ~gen:(oneof_list [ 'A'; 'z'; '0'; '+'; '/'; '=' ]) (int_range 1 20))
+          in
+          let text = oneof [ string_size ~gen:(char_range 'a' 'z') (int_bound 8); picture; return "data:image/png;base64,"; return "data:text/plain;base64,QQ==" ] in
+          let rec json depth : Yojson.Safe.t QCheck2.Gen.t =
+            match depth with
+            | 0 -> oneof [ map (fun text -> `String text) text; map (fun number -> `Int number) nat_small; return `Null ]
+            | _ ->
+                oneof
+                  [
+                    json 0;
+                    map (fun items -> `List items) (list_size (int_bound 3) (json (depth - 1)));
+                    map (fun items -> `Assoc (List.mapi (fun index item -> ("k" ^ string_of_int index, item)) items)) (list_size (int_bound 3) (json (depth - 1)));
+                  ]
+          in
+          let rec value depth : Value.t QCheck2.Gen.t =
+            match depth with
+            | 0 -> oneof [ map (fun text -> Value.V_string text) text; map (fun json -> Value.V_json json) (json 2); return Value.V_unit ]
+            | _ ->
+                oneof
+                  [
+                    value 0;
+                    map (fun items -> Value.V_list items) (list_size (int_bound 3) (value (depth - 1)));
+                    map (fun items -> Value.V_record (List.mapi (fun index item -> ("f" ^ string_of_int index, item)) items)) (list_size (int_bound 3) (value (depth - 1)));
+                    map (fun item -> Value.V_labelled { sources = [ Driver "design.shot" ]; value = item }) (value (depth - 1));
+                  ]
+          in
+          property "every image in a result is lifted out in order, and putting them back gives the result" ~count:1000
+            (value 4)
+            (fun original ->
+              let cut, images = Value.pictured original in
+              let back placeholder =
+                Option.bind
+                  (Scanf.sscanf_opt placeholder "<image %d>%!" Fun.id)
+                  (fun index ->
+                    Option.map
+                      (fun ({ media; data } : Value.image) -> "data:" ^ media ^ ";base64," ^ data)
+                      (List.nth_opt images (index - 1)))
+              in
+              let rec restored_json (json : Yojson.Safe.t) : Yojson.Safe.t =
+                match json with
+                | `String text -> `String (Option.value ~default:text (back text))
+                | `List items -> `List (List.map restored_json items)
+                | `Assoc fields -> `Assoc (List.map (fun (key, item) -> (key, restored_json item)) fields)
+                | other -> other
+              in
+              let rec restored (value : Value.t) : Value.t =
+                match value with
+                | V_string text -> V_string (Option.value ~default:text (back text))
+                | V_json json -> V_json (restored_json json)
+                | V_list items -> V_list (List.map restored items)
+                | V_record fields -> V_record (List.map (fun (label, item) -> (label, restored item)) fields)
+                | V_labelled { sources; value } -> V_labelled { sources; value = restored value }
+                | other -> other
+              in
+              let rec lifted (value : Value.t) =
+                match value with
+                | V_string text -> [ text ]
+                | V_json json ->
+                    let rec strings : Yojson.Safe.t -> string list = function
+                      | `String text -> [ text ]
+                      | `List items -> List.concat_map strings items
+                      | `Assoc fields -> List.concat_map (fun (_, item) -> strings item) fields
+                      | _ -> []
+                    in
+                    strings json
+                | V_list items -> List.concat_map lifted items
+                | V_record fields -> List.concat_map (fun (_, item) -> lifted item) fields
+                | V_labelled { value; _ } -> lifted value
+                | _ -> []
+              in
+              let pictures =
+                List.filter
+                  (fun text ->
+                    List.exists
+                      (fun media ->
+                        let prefix = "data:" ^ media ^ ";base64," in
+                        String.starts_with ~prefix text && String.length text > String.length prefix)
+                      [ "image/png"; "image/jpeg"; "image/gif"; "image/webp" ])
+                  (lifted original)
+              in
+              restored cut = original
+              && List.map (fun ({ media; data } : Value.image) -> "data:" ^ media ^ ";base64," ^ data) images = pictures
+              && List.for_all (fun text -> not (List.mem text pictures)) (lifted cut)) );
       ( "a call beyond the manifest is refused before any layer, and ceilings meet",
         fun () ->
           let program = Interp.load ~budget:(Total 1) [] in

@@ -18,6 +18,8 @@ type counted = Steps | Tokens | Shells
 type ending =
   | Killed of string  (** [kill] on it or on a job above it, with the reason given. *)
   | Spent of counted  (** It or a job above it went past its quota of this. *)
+  | Exhausted of counted
+      (** It is a donation, and it went past what it was given of this; the job that gave it goes on. *)
   | Overtime  (** It or a job above it ran past its seconds. *)
 
 (** Where a job's journal of server calls goes. *)
@@ -45,6 +47,7 @@ val kill : t -> string -> unit
 val ended : t -> ending Lwt.t
 val charge : t -> counted -> int -> unit
 val left : t -> counted -> int
+val donated : t -> Quota.t -> (t, string) result
 
 val logged : t -> Driver.event -> unit Lwt.t
 val recalled : t -> Value.tool -> recall

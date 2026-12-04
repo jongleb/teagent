@@ -1154,6 +1154,57 @@ let () =
   in
   let more =
     [
+      ( "a donation charges its giver, and running out of it ends only the donation",
+        fun () ->
+          property "a donation charges its giver, and running out of it ends only the donation"
+            QCheck2.Gen.(
+              quad (int_range 50 1000) (int_bound 1000) (int_bound 2000) (list_size (int_bound 8) (int_bound 300)))
+            (fun (owned, before, asked, charges) ->
+              let tokens amount = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:amount ~seconds:60 ~shells:5) in
+              let giver = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) (tokens owned) in
+              let before = min before owned in
+              Job.charge giver Tokens before;
+              let gift = Result.get_ok (Job.donated giver (tokens asked)) in
+              let given = Job.left gift Tokens in
+              let limit = min asked (owned - before) in
+              let spent =
+                List.fold_left
+                  (fun spent amount ->
+                    match spent > limit with
+                    | true -> spent
+                    | false ->
+                        Job.charge gift Tokens amount;
+                        spent + amount)
+                  0 charges
+              in
+              given = limit
+              && Job.left giver Tokens = max 0 (owned - before - spent)
+              &&
+              match (Lwt.state (Job.ended giver), Lwt.state (Job.ended gift)) with
+              | Return (Spent Tokens), Return (Spent Tokens) -> before + spent > owned
+              | Sleep, Return (Exhausted Tokens) -> spent > limit && before + spent <= owned
+              | Sleep, Sleep -> spent <= limit
+              | _ -> false) );
+      ( "a model turn in a donation that cannot hold it gives Exhausted and spares the giver",
+        fun () ->
+          property "a model turn in a donation that cannot hold it gives Exhausted and spares the giver"
+            QCheck2.Gen.(pair (int_bound 400) (int_range 1 200))
+            (fun (donation, output) ->
+              let tokens amount = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:amount ~seconds:60 ~shells:5) in
+              let giver = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) (tokens 10_000) in
+              let gift = Result.get_ok (Job.donated giver (tokens donation)) in
+              let model =
+                Server.Model.served ~longest:200 (fun ~system:_ ~limit _ ->
+                    Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 51; output = min output limit } }))
+              in
+              match Lwt_main.run (Server.Model.turn model gift ~system:(String.make 100 's') [ { Llm.role = User; text = "go" } ]) with
+              | Ok (reply : Llm.reply) ->
+                  donation >= 53 && Job.left giver Tokens = 10_000 - 51 - reply.usage.output
+                  && Lwt.state (Job.ended giver) = Sleep
+              | Error (`Exhausted Tokens) ->
+                  donation < 53 && Job.left giver Tokens = 10_000 && Lwt.state (Job.ended giver) = Sleep
+                  && Lwt.state (Job.ended gift) = Return (Exhausted Tokens)
+              | Error _ -> false) );
       ( "a replay numbers the channels the same",
         fun () ->
           property "a replay numbers the channels the same" ~count:60

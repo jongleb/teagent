@@ -87,7 +87,9 @@ let () = Job.kill maker "Stopped by the person"
   (`Kernel.Object.End { channel = Hosted { name; protocol }; side = Second }`) and writes into
   the other end with `Kernel.Channels.sent channels`; a program waiting in `receive` gets it.
 - `Server.Model.turn model job ~system messages` is the same turn for the host's own calls, such
-  as a planner's: it returns `Error (`Killed reason)` when the job ends before the reply.
+  as a planner's: it returns `Error (`Killed reason)` when the job ends before the reply. Given a
+  donation (`Job.donated job quota`) in place of the job, the turn is charged to the job, and one
+  that does not fit the donation returns `Error (`Exhausted Tokens)` and leaves the job running.
 - A job ends when it is killed, when it or a job above it goes past a quota (`Spent Steps`,
   `Spent Tokens`, `Spent Shells`), or when its seconds run out (`Overtime`, timed by `clock`).
   Its whole subtree ends with it, and `Job.ended` resolves for each of them.

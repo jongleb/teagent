@@ -17,6 +17,10 @@ module Model = struct
     }
 
   let turn model job ~system messages =
+    let stopped : Job.ending -> _ = function
+      | Exhausted counted -> `Exhausted counted
+      | (Killed _ | Spent _ | Overtime) as ending -> `Killed (Job.explained ending)
+    in
     let bytes = List.fold_left (fun total (message : Llm.message) -> total + String.length message.text) 0 in
     let rec beyond before asked =
       match (before, asked) with
@@ -54,7 +58,7 @@ module Model = struct
         }
     in
     match Job.hold job Tokens ~least:(estimate + 1) ~most:(estimate + min model.longest (max_int - estimate)) with
-    | Error ending -> Lwt.return (Error (`Killed (Job.explained ending)))
+    | Error ending -> Lwt.return (Error (stopped ending))
     | Ok held -> (
         let settled = function
           | Ok (reply : Llm.reply) ->
@@ -69,7 +73,7 @@ module Model = struct
               Error problem
         in
         match Job.recalled job tool with
-        | Ended ending -> Lwt.return (settled (Error (`Killed (Job.explained ending))))
+        | Ended ending -> Lwt.return (settled (Error (stopped ending)))
         | Answered recorded ->
             Lwt.return
               (settled
@@ -137,14 +141,13 @@ module Model = struct
                 in
                 settled (Result.map_error (fun (`Llm problem) -> `Llm problem) replied)
             | `Ended ending ->
-                let reason = Job.explained ending in
-                let+ () = Job.logged job (Killed reason) in
-                settled (Error (`Killed reason))))
+                let+ () = Job.logged job (Killed (Job.explained ending)) in
+                settled (Error (stopped ending))))
 
   let asking model job ~system messages =
     let* turned = turn model job ~system messages in
     match turned with
     | Ok reply -> Lwt.return (Ok reply)
     | Error (`Llm problem) -> Lwt.return (Error (`Llm problem))
-    | Error (`Killed _) -> Lwt.fail Lwt.Canceled
+    | Error (`Killed _ | `Exhausted _) -> Lwt.fail Lwt.Canceled
 end

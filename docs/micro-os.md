@@ -227,9 +227,9 @@ logged under version 2, must replay exactly under every build of it.
 
 Added 2026-12-02. TeaIDE wants teagent to be its kernel (`~/Home/teaide/docs/kernel.md`): every
 effect in TeaIDE goes through teagent, whoever causes it. That turns the OS value into a
-capability system, the way seL4 and Zircon are built. Five pieces are built: handles (R-T163),
-jobs (R-T164), roots outside the project (R-T168), the model, the person and fetch as servers (R-T166)
-and channels (R-T165).
+capability system, the way seL4 and Zircon are built. Six pieces are built: handles (R-T163),
+jobs (R-T164), roots outside the project (R-T168), the model, the person and fetch as servers
+(R-T166), channels (R-T165) and donated quotas (R-T167).
 
 ### Handles
 
@@ -337,6 +337,7 @@ is what TeaIDE's Stop and budgets become (holes D55 and D56).
 | `channel`, `send`, `receive`, `duplicate` as calls; the channel layer | `lib/interp`, `Handler` | 36 and 125 |
 | Ends granted by the host, the image of version 6 | `lib/os` | 36 |
 | `Person` and `Fetch` behind handles: their modules, ambient handles, plugging | `lib/device`, `lib/os` | 36 and 25 |
+| Donations: a job of kind `Donated`, `Exhausted`, `Job.donated` | `lib/job` | 25 |
 
 The per-call path that is new is about 120 lines: the table lookup, the handler's check, and the
 check of plain calls against roots, which lets every path through when the OS binds none. The
@@ -392,6 +393,21 @@ reaches the model only through what it was handed. A call through it is checked 
 keeps the plain module, so nothing changes for it. The model handle derives from an OS that
 offers `Model`.
 
+### Donations (R-T167)
+
+`Job.donated job quota` gives part of a job's quota to a server for one request. The donation is
+a job under the giver, with the giver's OS and journal, and a quota of what was asked, cut to
+what the giver has left. Every charge goes up the tree, so the server's steps, tokens and
+commands are charged to the giver and never to the server. A donation that runs out ends with
+`Exhausted`, a value for the server, and the giver goes on; a job ends with `Spent` only when its
+own quota runs out, a donation's spending included.
+
+The model server answers in whatever job it is given, so a host donates to a turn by passing a
+donation: `Server.Model.turn model donation` holds its tokens there, and when the turn does not
+fit, it returns `` `Exhausted Tokens `` and the giver is untouched. A property test checks that
+a donation charges its giver exactly, is never larger than it was given, and that running out of
+it ends only itself; another checks a model turn that does not fit its donation.
+
 ### Channels (R-T165)
 
 A channel end is an object (`Kernel.Object.End`) with the rights `send` and `receive`, and its
@@ -433,13 +449,9 @@ is these calls and the `end` handles of the image.
   `Server name` with the right `call` the same way: the module's functions take `Handle Server {
   r | call : Call }` and go through `through` like `readIn`. The APIs are next; after them
   `Os.only [ Run ]` leaves no ambient authority at all.
-- **R-T167, donated quotas.** A server answers a request in a child job of the caller's job, made
-  with `Job.child` and the amount donated as its quota. Its steps, tokens and commands then count
-  against the caller by construction, since a charge always goes up the tree. Decided 2026-12-02:
-  a server whose donation runs out gets `Exhausted` as a value; a job is killed only when its own
-  quota runs out. Tokens are reserved before a model call, by its `max_tokens`, and on the reply
-  the job is charged what was used and the rest is given back, so one reply cannot overshoot.
-  The holding is built (`Job.hold`, `Job.spend`, used by the model server); donation is not.
+- **R-T167, donated quotas.** Built (above). What is left: the hosted servers (`Device.Hosted`)
+  answer in a donation too, once they are behind handles, and a program donates through a
+  handle when it calls one.
 
 ### Open questions
 

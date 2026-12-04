@@ -15,7 +15,7 @@ module Model : sig
     Job.t ->
     system:string ->
     Llm.message list ->
-    (Llm.reply, [ `Llm of Llm.error | `Killed of string ]) result Lwt.t
+    (Llm.reply, [ `Llm of Llm.error | `Killed of string | `Exhausted of Job.counted ]) result Lwt.t
 
   val asking : t -> Job.t -> system:string -> Llm.message list -> (Llm.reply, [> `Llm of Llm.error ]) result Lwt.t
 end

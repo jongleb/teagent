@@ -10,7 +10,8 @@ module Quota = struct
 end
 
 type counted = Steps | Tokens | Shells
-type ending = Killed of string | Spent of counted | Overtime
+type ending = Killed of string | Spent of counted | Exhausted of counted | Overtime
+type kind = Owned | Donated
 
 module Journal = struct
   type t = Unkept | Kept of (Driver.event -> unit Lwt.t) | Replayed of Driver.event list ref
@@ -28,6 +29,7 @@ type t = {
   above : t list;
   clock : float -> unit Lwt.t;
   journal : Journal.t;
+  kind : kind;
   mutable below : t list;
   mutable spent : (counted * int) list;
   ended : ending Lwt.t;
@@ -39,6 +41,8 @@ let limit (quota : Quota.t) = function
   | Tokens -> quota.tokens
   | Shells -> quota.shells
 
+let ran_out job counted = match job.kind with Owned -> Spent counted | Donated -> Exhausted counted
+
 let rec finished job ending =
   match Lwt.is_sleeping job.ended with
   | false -> ()
@@ -46,15 +50,15 @@ let rec finished job ending =
       Lwt.wakeup job.finish ending;
       List.iter (fun below -> finished below ending) job.below
 
-let started ~clock ~journal os quota above =
+let started ~clock ~journal ~kind os quota above =
   let ended, finish = Lwt.wait () in
-  let job = { os; quota; above; clock; journal; below = []; spent = []; ended; finish } in
+  let job = { os; quota; above; clock; journal; kind; below = []; spent = []; ended; finish } in
   (match quota.seconds with
   | seconds when seconds = max_int -> ()
   | seconds -> Lwt.async (fun () -> Lwt.map (fun () -> finished job Overtime) (clock (Float.of_int seconds))));
   job
 
-let root ~clock ~journal os quota = started ~clock ~journal os quota []
+let root ~clock ~journal os quota = started ~clock ~journal ~kind:Owned os quota []
 
 let child parent ~journal os (quota : Quota.t) =
   match Lwt.is_sleeping parent.ended with
@@ -63,7 +67,7 @@ let child parent ~journal os (quota : Quota.t) =
       Result.map
         (fun os ->
           let job =
-            started ~clock:parent.clock ~journal os
+            started ~clock:parent.clock ~journal ~kind:Owned os
               {
                 steps = min quota.steps parent.quota.steps;
                 tokens = min quota.tokens parent.quota.tokens;
@@ -90,7 +94,7 @@ let charge job counted amount =
           let total = used charged counted + amount in
           charged.spent <- (counted, total) :: List.remove_assoc counted charged.spent;
           match total > limit charged.quota counted with
-          | true -> finished charged (Spent counted)
+          | true -> finished charged (ran_out charged counted)
           | false -> ())
         (List.rev (job :: job.above))
 
@@ -98,6 +102,23 @@ let left job counted =
   List.fold_left
     (fun least charged -> min least (max 0 (limit charged.quota counted - used charged counted)))
     max_int (job :: job.above)
+
+let donated giver (quota : Quota.t) =
+  match Lwt.is_sleeping giver.ended with
+  | false -> Error "the job has ended, so it has nothing to give"
+  | true ->
+      let gift =
+        started ~clock:giver.clock ~journal:giver.journal ~kind:Donated giver.os
+          {
+            steps = min quota.steps (left giver Steps);
+            tokens = min quota.tokens (left giver Tokens);
+            seconds = min quota.seconds giver.quota.seconds;
+            shells = min quota.shells (left giver Shells);
+          }
+          (giver :: giver.above)
+      in
+      giver.below <- gift :: giver.below;
+      Ok gift
 
 type held = { job : t; counted : counted; amount : int }
 
@@ -108,8 +129,8 @@ let hold job counted ~least ~most =
       charge job counted amount;
       Ok { job; counted; amount }
   | (Sleep | Fail _), _ ->
-      finished job (Spent counted);
-      Error (Spent counted)
+      finished job (ran_out job counted);
+      Error (ran_out job counted)
 
 let logged job event =
   match job.journal with Kept write -> write event | Unkept | Replayed _ -> Lwt.return_unit
@@ -142,4 +163,7 @@ let explained = function
   | Spent Steps -> "the job used up its steps"
   | Spent Tokens -> "the job used up its tokens"
   | Spent Shells -> "the job used up its shell commands"
+  | Exhausted Steps -> "the donation ran out of steps"
+  | Exhausted Tokens -> "the donation ran out of tokens"
+  | Exhausted Shells -> "the donation ran out of shell commands"
   | Overtime -> "the job ran out of time"

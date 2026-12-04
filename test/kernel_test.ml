@@ -262,7 +262,14 @@ let () =
          let model =
            Server.Model.served ~longest:max_int (fun ~system ~limit messages ->
                Lwt.map
-                 (Result.map (fun (reply : Llm.reply) -> { reply with usage = { reply.usage with output = limit } }))
+                 (Result.map (fun (reply : Llm.reply) ->
+                      let read =
+                        (String.length system
+                        + List.fold_left (fun total (message : Llm.message) -> total + String.length message.text) 0 messages)
+                        / 2
+                        + 1
+                      in
+                      { reply with usage = { reply.usage with input = read; output = limit } }))
                  (scripted.ask ~system messages
                  |> Lwt.map (Result.map_error (function `Llm problem -> `Llm problem | `Silent -> `Llm (Llm.Transport "silent")))))
          in
@@ -433,7 +440,7 @@ let () =
          | ( Ok { text = "a"; _ },
              300 :: _,
              975,
-             95 :: _,
+             94 :: _,
              Error (`Killed "the job used up its tokens"),
              Return (Spent Tokens),
              (Error (`Killed "Stop"), ()) )
@@ -838,6 +845,58 @@ let () =
                        Lwt.return (Error (`Llm (Llm.Transport "the model was called")))))
               in
               first = again && !called = 0 && Lwt.state (Job.ended live) = Lwt.state (Job.ended replayed)) );
+      ( "a turn's overshoot is at most the error in estimating its new tail",
+        fun () ->
+          property "a turn's overshoot is at most the error in estimating its new tail"
+            QCheck2.Gen.(
+              list_size (int_range 1 12)
+                (triple (int_bound 1) (int_bound 2)
+                   (list_size (int_range 1 3) (string_size ~gen:printable (int_bound 80)))))
+            (fun steps ->
+              let tokens text = Hashtbl.hash text mod (String.length text + 2) in
+              let job =
+                Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[])
+                  Job.Quota.unlimited
+              in
+              let systems = [| String.make 300 's'; "Critique the widget." |] in
+              let during = ref 0 in
+              let model =
+                Server.Model.served ~longest:500 (fun ~system ~limit messages ->
+                    during := Job.left job Tokens;
+                    Lwt.return
+                      (Ok
+                         {
+                           Llm.text = "a";
+                           usage =
+                             {
+                               Llm.unused with
+                               cached = tokens system;
+                               input =
+                                 List.fold_left (fun total (message : Llm.message) -> total + tokens message.text) 0 messages;
+                               output = limit;
+                             };
+                         }))
+              in
+              let conversations = Array.make 2 [] in
+              List.for_all
+                (fun ok -> ok)
+                (List.mapi
+                   (fun index (which, fresh, texts) ->
+                     let added =
+                       List.mapi (fun at text -> { Llm.role = User; text = Printf.sprintf "%d.%d %s" index at text }) texts
+                     in
+                     let tail, asked =
+                       match (fresh, conversations.(which)) with
+                       | 0, _ | _, [] -> (systems.(which) :: List.map (fun (message : Llm.message) -> message.text) added, added)
+                       | _, before -> (List.map (fun (message : Llm.message) -> message.text) added, before @ added)
+                     in
+                     conversations.(which) <- asked;
+                     let _ = Lwt_main.run (Server.Model.turn model job ~system:systems.(which) asked) in
+                     !during - Job.left job Tokens
+                     <= max 0
+                          (List.fold_left (fun total text -> total + tokens text) 0 tail
+                          - (List.fold_left (fun total text -> total + String.length text) 0 tail / 2)))
+                   steps)) );
       ( "a model turn never takes a job past its tokens",
         fun () ->
           property "a model turn never takes a job past its tokens"

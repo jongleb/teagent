@@ -329,6 +329,7 @@ is what TeaIDE's Stop and budgets become (holes D55 and D56).
 | `Os.binding`, roots and skills in `Os.within`, the image of version 4 | `lib/os` | 30 |
 | Tokens held and given back | `Job.hold`, `Job.spend` | 15 |
 | The model server: hold, cut the limit, race a kill, charge | `lib/server` | 48, and 21 of interface |
+| A job's journal of host turns, replaying them, the last count of a prompt | `lib/job`, `lib/server` | 34 and 107 |
 | The `call` right, `Server` objects, a call through a server handle | `lib/kernel`, `Handler.interpret` | 16 and 11 |
 | The model handle in the OS: ambient handle, the `Model` module it plugs, image of version 5 | `lib/os` | 24 |
 
@@ -350,13 +351,27 @@ before it starts, cut to fit, raced against the job's end, and charged what it u
   `Handler.judging`, for its programs' `Model.judge` calls; before this, those calls counted
   against nothing.
 
-Holding is the decision for R-T167: a turn holds an estimate of what it reads, a token per two
-bytes of prompt, plus up to `longest` written, as much as the job and every job above it have
-left, and the host's call gets the rest as its limit. So a reply cannot take a job past its
-tokens unless the prompt has more tokens than half its bytes, and the property test checks
-that. A turn that cannot hold its estimate and one more token ends the job with `Spent Tokens`:
-that is the job's own quota running out. The model's provider counts the input exactly only
-after the reply; counting it before would cost a request per turn.
+Holding is the decision for R-T167: a turn holds an estimate of what it reads, plus up to
+`longest` written, as much as the job and every job above it have left, and the host's call gets
+the rest as its limit. A turn that cannot hold its estimate and one more token ends the job with
+`Spent Tokens`: that is the job's own quota running out.
+
+The estimate is the provider's own count where there is one. The server keeps, for each of the
+last 16 system prompts, the messages of its last turn and what the provider said that turn read
+(input, cached and written). A turn with the same system prompt whose messages start with those
+messages reads that count plus a token per two bytes of the messages after them; any other turn
+counts a token per two bytes of all of it. So a conversation's prompt is guessed only once, and
+after that only its new tail: a turn overshoots its tokens by at most the error in estimating
+that tail, and a property test checks it over interleaved conversations. Asking the provider to
+count before each turn would cost a request per turn and is not done.
+
+Each job has a journal (`Job.Journal`): `unkept`, `kept` with a writer, or `replayed` from the
+events a kept one wrote. A host turn is logged in its job's journal as a `model.turn` call keyed
+by a digest of its prompt, with the reply or the error as its result, and a kill during the turn
+is logged as `killed`. Under a replayed journal the turn takes its answer from the log and does
+not call the model, and the job ends where the log says it was killed. So the host's planner and
+critic replay like a session (Q2), and a property test checks that a replayed job gives the same
+answers and the same tokens left with the model never called.
 
 Programs reach the model through a handle when the OS grants one: `("model", granted (Server
 "model") [ Call ])`. Then `Model.judge model question answers` takes the handle first, and the
@@ -403,10 +418,5 @@ offers `Model`.
 - A shell sees no root. A command that has to work on the person's layer, such as a formatter,
   would need the root in its clone; that is a handle with `exec` over a root, not built yet.
 - The profile JSON and the command line bind no roots; only a host does, through `Os.binding`.
-- A host turn through `Server.Model.turn` is metered and stoppable but not journaled: a journal
-  belongs to a session. Should the host's own turns get a journal of their own, so the planner
-  replays (Q2)?
-- The estimate of what a turn reads is a token per two bytes. Should the server ask the
-  provider's token count instead, at a request per turn, or keep the last turn's count?
 - Budgets are now both: the boot layer's count of calls belongs to the OS, the quota to the job,
   and each stops work on its own.

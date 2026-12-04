@@ -75,7 +75,8 @@ let () = Job.kill maker "Stopped by the person"
   own model call, which takes a `~limit` on the tokens it may write. `Server.Model.asking model
   job` is a `world.ask`, and `Handler.judging` takes it too, so the session's turns and its
   programs' `Model.judge` calls both count. Each turn first holds its tokens in the job: an
-  estimate of what it reads (a token per two bytes of prompt) and up to `longest` written, cut
+  estimate of what it reads (the provider's count for the conversation's last turn under the
+  same system prompt, plus a token per two bytes of what is new) and up to `longest` written, cut
   to what the job has left, and the cut is the `limit` the host's call gets. On the reply the
   job is charged what the reply read and wrote, and the rest goes back. A turn that cannot hold
   its estimate and one token ends the job with `Spent Tokens`. A plain `ask` that does not go

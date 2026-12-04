@@ -4,19 +4,32 @@ module Model = struct
   type t = {
     longest : int;
     answer : system:string -> limit:int -> Llm.message list -> (Llm.reply, [ `Llm of Llm.error ]) result Lwt.t;
+    mutable known : (string * (Llm.message list * int)) list;
   }
 
-  let served ~longest answer = { longest; answer }
+  let served ~longest answer = { longest; answer; known = [] }
 
   let of_llm provider =
-    { longest = Llm.longest; answer = (fun ~system ~limit messages -> Llm.answered provider ~limit ~system messages) }
+    {
+      longest = Llm.longest;
+      answer = (fun ~system ~limit messages -> Llm.answered provider ~limit ~system messages);
+      known = [];
+    }
 
   let turn model job ~system messages =
+    let bytes = List.fold_left (fun total (message : Llm.message) -> total + String.length message.text) 0 in
+    let rec beyond before asked =
+      match (before, asked) with
+      | [], tail -> Some tail
+      | said :: earlier, sent :: later when said = sent -> beyond earlier later
+      | _ :: _, _ -> None
+    in
     let estimate =
-      ((String.length system
-       + List.fold_left (fun total (message : Llm.message) -> total + String.length message.text) 0 messages)
-      / 2)
-      + 1
+      1
+      + Option.value
+          ~default:((String.length system + bytes messages) / 2)
+          (Option.bind (List.assoc_opt system model.known) (fun (before, counted) ->
+               Option.map (fun tail -> counted + (bytes tail / 2)) (beyond before messages)))
     in
     let tool =
       Value.Call
@@ -46,6 +59,10 @@ module Model = struct
         let settled = function
           | Ok (reply : Llm.reply) ->
               Job.spend held (reply.usage.input + reply.usage.cached + reply.usage.written + reply.usage.output);
+              model.known <-
+                List.take 16
+                  ((system, (messages, reply.usage.input + reply.usage.cached + reply.usage.written))
+                  :: List.remove_assoc system model.known);
               Ok reply
           | Error problem ->
               Job.spend held 0;

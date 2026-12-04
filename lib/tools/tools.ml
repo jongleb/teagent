@@ -1,6 +1,6 @@
 open Lwt.Syntax
 
-type error = Not_found of string | Denied of string | Conflict of string
+type error = Not_found of string | Denied of string | Conflict of string | Unavailable of string
 
 let place written =
   match String.split_on_char '/' written with
@@ -82,7 +82,8 @@ type limits = {
   apis : Api.t list;
 }
 module Root = struct
-  type backing = Directory of string | Served of (Scheme.request -> Scheme.response Lwt.t)
+  type served = { answer : Scheme.request -> Scheme.response Lwt.t; versions : (string, Digest.t * string) Hashtbl.t }
+  type backing = Directory of string | Served of served
   type t = { name : string; backing : backing }
 
   let path root = "/" ^ root.name
@@ -122,7 +123,9 @@ let named workspace name =
   | `Root _, false -> Ok name
 
 let served workspace ~name answer =
-  Result.map (fun name -> { Root.name; backing = Served answer }) (named workspace name)
+  Result.map
+    (fun name -> { Root.name; backing = Served { answer; versions = Hashtbl.create 64 } })
+    (named workspace name)
 
 let rooted workspace ~name directory =
   let apart one other =
@@ -270,34 +273,45 @@ let serving workspace access (path : Path.t) =
           | Directory _, _, _ -> None
           | Served _, _, Some Hidden | Served _, `Writing, Some (Readonly | Scratch) ->
               Some (Error (`Tools (Denied (path :> string))))
-          | Served answer, `Reading, (None | Some (Readonly | Scratch)) | Served answer, `Writing, None ->
-              Some (Ok (answer, String.concat "/" parts)))
+          | Served server, `Reading, (None | Some (Readonly | Scratch)) | Served server, `Writing, None ->
+              Some (Ok (server, String.concat "/" parts)))
   | `Root _, ([] | [ _ ]) | `Project, _ -> None
 
-let asked path answer request =
+let asked path (server : Root.served) request =
   Lwt.map
     (function
       | Scheme.Refused why -> Error (`Tools (Denied ((path :> string) ^ ": " ^ why)))
       | Missing _ -> Error (`Tools (Not_found (path :> string)))
-      | (Listing _ | Contents _ | Done) as answered -> Ok answered)
+      | Unavailable why -> Error (`Tools (Unavailable ((path :> string) ^ ": the mount is offline: " ^ why)))
+      | (Listing _ | Contents _ | Done | Found _ | Stated _ | Unsupported) as answered -> Ok answered)
     (Lwt.catch
-       (fun () -> answer request)
+       (fun () -> server.answer request)
        (function
          | Lwt.Canceled as stop -> Lwt.reraise stop
          | problem -> Lwt.return (Scheme.Refused ("the server failed: " ^ Printexc.to_string problem))))
 
 let unexpected path = Error (`Tools (Conflict ((path :> string) ^ ": the server answered something else")))
 
+let parallel f items =
+  let pool = Lwt_pool.create 8 (fun () -> Lwt.return_unit) in
+  Lwt_list.map_p (fun item -> Lwt_pool.use pool (fun () -> f item)) items
+
 let read workspace (path : Path.t) =
   match serving workspace `Reading path with
   | Some (Error _ as denied) -> Lwt.return denied
-  | Some (Ok (answer, inside)) ->
+  | Some (Ok (server, inside)) ->
       Lwt.map
         (function
-          | Ok (Scheme.Contents text) -> Ok text
-          | Ok (Listing _ | Done | Missing _ | Refused _) -> unexpected path
+          | Ok (Scheme.Contents { text; version }) ->
+              Option.fold
+                ~none:(Hashtbl.remove server.versions inside)
+                ~some:(fun version -> Hashtbl.replace server.versions inside (Digest.string text, version))
+                version;
+              Ok text
+          | Ok (Listing _ | Done | Found _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
+              unexpected path
           | Error _ as failed -> failed)
-        (asked path answer (Read inside))
+        (asked path server (Read inside))
   | None ->
   match located workspace `Reading path with
   | Error _ as denied -> Lwt.return denied
@@ -331,13 +345,16 @@ let stored shown file content =
 let write workspace (path : Path.t) content =
   match serving workspace `Writing path with
   | Some (Error _ as denied) -> Lwt.return denied
-  | Some (Ok (answer, inside)) ->
+  | Some (Ok (server, inside)) ->
       Lwt.map
         (function
-          | Ok Scheme.Done -> Ok ()
-          | Ok (Listing _ | Contents _ | Missing _ | Refused _) -> unexpected path
+          | Ok Scheme.Done ->
+              Hashtbl.remove server.versions inside;
+              Ok ()
+          | Ok (Listing _ | Contents _ | Found _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
+              unexpected path
           | Error _ as failed -> failed)
-        (asked path answer (Write { path = inside; text = content }))
+        (asked path server (Write { path = inside; text = content }))
   | None ->
   match located workspace `Writing path with
   | Error _ as denied -> Lwt.return denied
@@ -368,13 +385,16 @@ let placed workspace change =
   | None -> (
       match serving workspace `Writing change.path with
       | Some (Error _ as denied) -> Lwt.return denied
-      | Some (Ok (answer, inside)) ->
+      | Some (Ok (server, inside)) ->
           Lwt.map
             (function
-              | Ok Scheme.Done | Error (`Tools (Not_found _)) -> Ok ()
-              | Ok (Listing _ | Contents _ | Missing _ | Refused _) -> unexpected change.path
+              | Ok Scheme.Done | Error (`Tools (Not_found _)) ->
+                  Hashtbl.remove server.versions inside;
+                  Ok ()
+              | Ok (Listing _ | Contents _ | Found _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
+                  unexpected change.path
               | Error _ as failed -> failed)
-            (asked change.path answer (Remove inside))
+            (asked change.path server (Remove inside))
       | None ->
       match located workspace `Writing change.path with
       | Error _ as denied -> Lwt.return denied
@@ -564,43 +584,69 @@ let rec walked root relative =
   Lwt.return (List.concat nested)
 
 let grep workspace ~pattern ~glob =
-  let* candidates =
-    match place glob with
-    | `Project -> Lwt.map (List.map fst) (walked workspace.root "")
-    | `Root name ->
-        Option.fold ~none:(Lwt.return [])
-          ~some:(fun (root : Root.t) ->
-            match root.backing with
-            | Directory directory ->
-                Lwt.map (List.map (fun (path, _) -> "/" ^ name ^ "/" ^ path)) (walked directory "")
-            | Served answer ->
-                let rec listed folder =
-                  let* answered =
-                    Lwt.catch (fun () -> answer (Scheme.List folder)) (function
-                      | Lwt.Canceled as stop -> Lwt.reraise stop
-                      | _ -> Lwt.return (Scheme.Missing folder))
-                  in
-                  match answered with
-                  | Listing entries ->
-                      Lwt.map List.concat
-                        (Lwt_list.map_s
-                           (fun (entry : Scheme.entry) ->
-                             let path = match folder with "" -> entry.name | _ -> folder ^ "/" ^ entry.name in
-                             match entry.kind with
-                             | File -> Lwt.return [ "/" ^ name ^ "/" ^ path ]
-                             | Folder -> listed path)
-                           entries)
-                  | Contents _ | Done | Missing _ | Refused _ -> Lwt.return []
-                in
-                listed "")
-          (List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots)
+  let scanned paths =
+    let+ texts = parallel (fun path -> Lwt.map (fun text -> (path, text)) (read workspace path)) paths in
+    List.fold_right
+      (fun (path, text) found ->
+        match (text, found) with
+        | _, Error _ -> found
+        | Error (`Tools (Unavailable _) as offline), Ok _ -> Error offline
+        | Ok text, Ok found -> Ok (search ~pattern ~glob ~path text @ found)
+        | Error _, Ok _ -> found)
+      texts (Ok [])
   in
-  Lwt.map List.concat
-    (Lwt_list.map_s
-       (fun path ->
-         let+ text = read workspace path in
-         Result.fold ~ok:(search ~pattern ~glob ~path) ~error:(fun _ -> []) text)
-       candidates)
+  match place glob with
+  | `Project -> Lwt.bind (walked workspace.root "") (fun files -> scanned (List.map fst files))
+  | `Root name -> (
+      match List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots with
+      | None -> Lwt.return (Ok [])
+      | Some { backing = Directory directory; _ } ->
+          Lwt.bind (walked directory "") (fun files ->
+              scanned (List.map (fun (path, _) -> "/" ^ name ^ "/" ^ path) files))
+      | Some { backing = Served server; _ } -> (
+          let prefix = "/" ^ name ^ "/" in
+          let inside =
+            match String.starts_with ~prefix glob with
+            | true -> String.sub glob (String.length prefix) (String.length glob - String.length prefix)
+            | false -> ""
+          in
+          let* searched = asked glob server (Search { pattern; glob = inside }) in
+          match searched with
+          | Ok (Found found) ->
+              Lwt.return
+                (Ok
+                   (List.sort compare
+                   @@ List.filter_map
+                      (fun (found : Scheme.found) ->
+                        match Result.map (fun path -> (path, mounted workspace path)) (Path.of_rooted (prefix ^ found.path)) with
+                        | Ok (path, (None | Some (Readonly | Scratch))) ->
+                            Some { path = (path :> string); line = found.line; text = found.text }
+                        | Ok (_, Some Hidden) | Error _ -> None)
+                      found))
+          | Ok Unsupported ->
+              let rec listed folder =
+                let* answered = asked (prefix ^ folder) server (List folder) in
+                match answered with
+                | Ok (Listing entries) ->
+                    let+ nested =
+                      parallel
+                        (fun (entry : Scheme.entry) ->
+                          let path = match folder with "" -> entry.name | _ -> folder ^ "/" ^ entry.name in
+                          match entry.kind with File -> Lwt.return (Ok [ prefix ^ path ]) | Folder -> listed path)
+                        entries
+                    in
+                    List.fold_right
+                      (fun paths collected -> Result.bind collected (fun collected -> Result.map (fun paths -> paths @ collected) paths))
+                      nested (Ok [])
+                | Error (`Tools (Unavailable _)) as offline -> Lwt.return offline
+                | Ok (Contents _ | Done | Found _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _)
+                | Error _ ->
+                    Lwt.return (Ok [])
+              in
+              Lwt.bind (listed "") (function Error _ as offline -> Lwt.return offline | Ok paths -> scanned paths)
+          | Error (`Tools (Unavailable _)) as offline -> Lwt.return offline
+          | Ok (Listing _ | Contents _ | Done | Stated _ | Missing _ | Refused _ | Unavailable _) | Error _ ->
+              Lwt.return (Ok [])))
 
 let ran_in ~cwd ?env program arguments =
   Lwt.catch
@@ -1366,50 +1412,76 @@ let contained workspace staged command =
           Lwt.catch (fun () -> removed base) (fun _ -> Lwt.return_unit))
 
 let commit workspace changes =
-  let* checked =
-    Lwt_list.filter_map_s
-      (fun change ->
-        let+ now =
-          match serving workspace `Writing change.path with
-          | Some (Error denied) -> Lwt.return (Error denied)
-          | Some (Ok _) -> read workspace change.path
-          | None ->
-              Result.fold
-                ~ok:(fun _ -> read workspace change.path)
-                ~error:(fun denied -> Lwt.return (Error denied))
-                (located workspace `Writing change.path)
+  let compared change now =
+    match (now, change.before) with
+    | Ok text, _ when Option.equal String.equal (Some text) change.after -> `Unchanged
+    | Error (`Tools (Not_found _)), _ when Option.is_none change.after -> `Unchanged
+    | Ok text, Some before when String.equal text before -> `Unchanged
+    | Error (`Tools (Not_found _)), None -> `Unchanged
+    | Error (`Tools (Unavailable why)), _ -> `Offline why
+    | Error (`Tools (Denied _) as denied), _ -> `Denied denied
+    | Ok _, (Some _ | None) | Error _, _ -> `Moved (change.path :> string)
+  in
+  let checked change =
+    match serving workspace `Writing change.path with
+    | Some (Error denied) -> Lwt.return (`Denied denied)
+    | Some (Ok ((server : Root.served), inside)) -> (
+        let expected =
+          match change.before with
+          | None -> Some `Absent
+          | Some before ->
+              Option.bind (Hashtbl.find_opt server.versions inside) (fun (digest, version) ->
+                  match Digest.equal digest (Digest.string before) with
+                  | true -> Some (`Version version)
+                  | false -> None)
         in
-        match (now, change.before) with
-        | Ok text, _ when Option.equal String.equal (Some text) change.after -> None
-        | Error (`Tools (Not_found _)), _ when Option.is_none change.after -> None
-        | Ok text, Some before when String.equal text before -> None
-        | Error (`Tools (Not_found _)), None -> None
-        | Error (`Tools (Denied _) as denied), _ -> Some (`Denied denied)
-        | Ok _, (Some _ | None) | Error _, _ -> Some (`Moved (change.path :> string)))
-      changes
+        let reread () = Lwt.map (compared change) (read workspace change.path) in
+        match expected with
+        | None -> reread ()
+        | Some expected -> (
+            let* stated = asked change.path server (Stat inside) in
+            match (expected, stated) with
+            | `Absent, Error (`Tools (Not_found _)) -> Lwt.return `Unchanged
+            | `Version version, Ok (Stated now) when String.equal version now -> Lwt.return `Unchanged
+            | _, Ok Unsupported -> reread ()
+            | _, Error (`Tools (Unavailable why)) -> Lwt.return (`Offline why)
+            | _, Error (`Tools (Denied _) as denied) -> Lwt.return (`Denied denied)
+            | _, (Ok (Listing _ | Contents _ | Done | Found _ | Stated _ | Missing _ | Refused _ | Unavailable _) | Error _)
+              ->
+                Lwt.return (`Moved (change.path :> string))))
+    | None ->
+        Result.fold
+          ~ok:(fun _ -> Lwt.map (compared change) (read workspace change.path))
+          ~error:(fun denied -> Lwt.return (`Denied denied))
+          (located workspace `Writing change.path)
   in
-  let moved =
-    List.filter_map (function `Moved path -> Some path | `Denied _ -> None) checked
-  in
+  let* checked = parallel checked changes in
+  let moved = List.filter_map (function `Moved path -> Some path | `Unchanged | `Denied _ | `Offline _ -> None) checked in
   match
-    (List.find_map (function `Denied denied -> Some denied | `Moved _ -> None) checked, moved)
+    ( List.find_map (function `Offline why -> Some why | `Unchanged | `Moved _ | `Denied _ -> None) checked,
+      List.find_map (function `Denied denied -> Some denied | `Unchanged | `Moved _ | `Offline _ -> None) checked,
+      moved )
   with
-  | Some denied, _ -> Lwt.return (Error denied)
-  | None, _ :: _ ->
-      Lwt.return
-        (Error
-           (`Tools
-             (Conflict ("changed on disk since staged: " ^ String.concat ", " moved))))
-  | None, [] ->
+  | Some why, _, _ -> Lwt.return (Error (`Tools (Unavailable (why ^ "; nothing was written, try again later"))))
+  | None, Some denied, _ -> Lwt.return (Error denied)
+  | None, None, _ :: _ ->
+      Lwt.return (Error (`Tools (Conflict ("changed on disk since staged: " ^ String.concat ", " moved))))
+  | None, None, [] ->
+      let served, local =
+        List.partition (fun change -> Option.is_some (serving workspace `Writing change.path)) changes
+      in
       let rec applied = function
         | [] -> Lwt.return (Ok ())
         | change :: rest -> (
             let* written = placed workspace change in
-            match written with
-            | Ok () -> applied rest
-            | Error _ as failure -> Lwt.return failure)
+            match written with Ok () -> applied rest | Error _ as failure -> Lwt.return failure)
       in
-      applied changes
+      let* local = applied local in
+      match local with
+      | Error _ as failure -> Lwt.return failure
+      | Ok () ->
+          let+ served = parallel (placed workspace) served in
+          List.fold_left (fun outcome written -> Result.bind outcome (fun () -> written)) (Ok ()) served
 
 type fetched = { status : int; body : string }
 type request = Get | Post of string

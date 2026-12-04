@@ -5,6 +5,7 @@ type error =
   | Not_found of string  (** No such file. *)
   | Denied of string  (** The path leaves the workspace, belongs to its tooling, or is not readable. *)
   | Conflict of string  (** The file is there, but the change does not fit it. *)
+  | Unavailable of string  (** A served root cannot be reached now; asking later may work. *)
 
 (** Where a written path or glob points: the project, or [/name/...] a root the host binds. *)
 val place : string -> [ `Project | `Root of string ]
@@ -42,10 +43,13 @@ type limits = {
 
 (** Files outside the project that the host binds under a name, a directory or a server; paths in it are [/name/...]. *)
 module Root : sig
+  (** A server's answers, and the versions of the files read from it. *)
+  type served
+
   (** What a root's files are. *)
   type backing =
     | Directory of string  (** A directory of the machine. *)
-    | Served of (Scheme.request -> Scheme.response Lwt.t)  (** A server that answers the scheme of the root's name. *)
+    | Served of served  (** A server that answers the scheme of the root's name. *)
 
   type t = private { name : string; backing : backing }
 
@@ -88,7 +92,7 @@ val edit :
 val replaced :
   Path.t -> old:string -> new_:string -> string -> (string, [> `Tools of error ]) result
 
-val grep : t -> pattern:string -> glob:string -> found list Lwt.t
+val grep : t -> pattern:string -> glob:string -> (found list, [> `Tools of error ]) result Lwt.t
 val search : pattern:string -> glob:string -> path:string -> string -> found list
 val shell : t -> string -> ran Lwt.t
 

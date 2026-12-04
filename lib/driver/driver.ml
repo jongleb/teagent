@@ -253,7 +253,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
             let* committed = commit kept in
             let applied =
               Result.map_error
-                (fun (`Tools (Tools.Not_found reason | Denied reason | Conflict reason)) ->
+                (fun (`Tools (Tools.Not_found reason | Denied reason | Conflict reason | Unavailable reason)) ->
                   `Conflicted reason)
                 committed
             in
@@ -497,7 +497,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                   | Ok learned -> (
                       let* kept = world.keep ~name source in
                       match kept with
-                      | Error (`Tools (Tools.Denied reason | Not_found reason | Conflict reason)) ->
+                      | Error (`Tools (Tools.Denied reason | Not_found reason | Conflict reason | Unavailable reason)) ->
                           Lwt.return ("Not saved: " ^ reason)
                       | Ok () ->
                           os := learned;

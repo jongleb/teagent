@@ -201,10 +201,11 @@ module Server = struct
     let made name arguments : Value.t = V_constr { constructor = { module_name = "Scheme"; name }; arguments } in
     let asked =
       match request with
-      | List path -> made "List" [ V_string path ]
-      | Read path -> made "Read" [ V_string path ]
-      | Write { path; text } -> made "Write" [ V_string path; V_string text ]
-      | Remove path -> made "Remove" [ V_string path ]
+      | List path -> Some (made "List" [ V_string path ])
+      | Read path -> Some (made "Read" [ V_string path ])
+      | Write { path; text } -> Some (made "Write" [ V_string path; V_string text ])
+      | Remove path -> Some (made "Remove" [ V_string path ])
+      | Search _ | Stat _ -> None
     in
     let text what value =
       match plain value with V_string text -> Ok text | other -> Error (`Live (what ^ " is not text: " ^ Value.to_elm other))
@@ -235,13 +236,17 @@ module Server = struct
                        (fun item listed -> Result.bind listed (fun listed -> Result.map (fun item -> item :: listed) (entry item)))
                        entries (Ok []))
               | other -> Error (`Live ("a listing that is not a list: " ^ Value.to_elm other)))
-          | "Contents", [ held ] -> Result.map (fun text -> Scheme.Contents text) (text "the contents" held)
+          | "Contents", [ held ] ->
+              Result.map (fun text -> Scheme.Contents { text; version = None }) (text "the contents" held)
           | "Done", [] -> Ok Done
           | "Missing", [ path ] -> Result.map (fun path -> Scheme.Missing path) (text "a missing path" path)
           | "Refused", [ why ] -> Result.map (fun why -> Scheme.Refused why) (text "a refusal" why)
           | _ -> Error (`Live ("not a Scheme.Response: " ^ Value.to_elm value)))
       | other -> Error (`Live ("not a Scheme.Response: " ^ Value.to_elm other))
     in
+    match asked with
+    | None -> Ok (Scheme.Unsupported, server)
+    | Some asked ->
     traced "live.answer" server.program @@ fun () ->
     Result.bind (applied server.program (V_closure server.answer) [ asked; server.model ]) (fun answered ->
         match plain answered with

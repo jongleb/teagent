@@ -165,6 +165,7 @@ let seen result =
         | Not_found detail -> ("NotFound", detail)
         | Denied detail -> ("Denied", detail)
         | Conflict detail -> ("Conflict", detail)
+        | Unavailable detail -> ("Conflict", detail ^ "; try again later")
       in
       Value.V_constr
         { constructor = { module_name = "Agent"; name }; arguments = [ V_string detail ] })
@@ -296,7 +297,7 @@ let run workspace =
                  (fun edited -> seen (Result.map (fun () -> Value.V_unit) edited))
                  (Tools.edit workspace path ~old ~new_)))
     | Grep { pattern; glob } ->
-        performed (Lwt.map (fun found -> Ok (matches found)) (Tools.grep workspace ~pattern ~glob))
+        performed (Lwt.map (fun found -> seen (Result.map matches found)) (Tools.grep workspace ~pattern ~glob))
     | Shell command -> performed (Lwt.map (fun done_ -> Ok (ran done_)) (Tools.shell workspace command))
     | Call { name; argument } -> performed (Device.perform workspace ~name argument)
     | Open _ | Duplicate _ -> performed (Lwt.return (Ok Value.V_unit))
@@ -475,8 +476,9 @@ let staged workspace shell =
               (current overlay path))
     | Grep { pattern; glob } ->
         let+ on_disk = Tools.grep (within overlay) ~pattern ~glob in
-        Performed
-          ( Ok
+        kept
+          (Result.map
+             (fun on_disk ->
               (matches
                  (List.sort
                     (fun (one : Tools.found) (other : Tools.found) ->
@@ -494,8 +496,8 @@ let staged workspace shell =
                                   Tools.search ~pattern ~glob ~path:(change.path :> string) text
                               | (`Project | `Root _), (`Project | `Root _) -> [])
                             change.after)
-                        (unhidden overlay)))),
-            overlay )
+                        (unhidden overlay)))))
+             on_disk)
     | Call { name; argument } ->
         Lwt.map
           (fun result -> Performed (result, overlay))

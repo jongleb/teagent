@@ -280,7 +280,8 @@ let handled program json =
             Result.map_error
               (function
                 | `Tools (Tools.Denied path) -> path ^ " is off limits"
-                | `Tools (Tools.Not_found reason | Conflict reason) -> reason)
+                | `Tools (Tools.Not_found reason | Conflict reason) -> reason
+                | `Tools (Tools.Unavailable reason) -> reason ^ "; try again later")
               committed
           in
           let* () =
@@ -410,7 +411,7 @@ let handled program json =
         | Ok os -> (
             let* kept = Tools.keep program.workspace ~name source in
             match kept with
-            | Error (`Tools (Tools.Denied reason | Not_found reason | Conflict reason)) ->
+            | Error (`Tools (Tools.Denied reason | Not_found reason | Conflict reason | Unavailable reason)) ->
                 Lwt.return (text ("Not saved: " ^ reason) true)
             | Ok () ->
                 program.os <- os;

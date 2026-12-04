@@ -4,17 +4,28 @@ type kind = File | Folder
 (** One entry of a folder: its name in the folder, its kind and its size in bytes, 0 for a folder. *)
 type entry = { name : string; kind : kind; size : int }
 
+(** A line a search found: the file's path under the scheme, the line's number from 1, its text. *)
+type found = { path : string; line : int; text : string }
+
 (** What is asked of a server, by a path under its scheme, [""] for its root. *)
 type request =
   | List of string  (** The entries of a folder. *)
   | Read of string  (** A file's text. *)
   | Write of { path : string; text : string }  (** A file's whole text. *)
   | Remove of string
+  | Search of { pattern : string; glob : string }
+      (** The lines that match [pattern] in the files [glob] names, both as teagent's [grep] takes them. *)
+  | Stat of string  (** A file's version, to tell whether it changed. *)
 
 (** What a server answers. *)
 type response =
   | Listing of entry list
-  | Contents of string
+  | Contents of { text : string; version : string option }
+      (** A file's text, and the version [Stat] would give for it, if the server keeps one. *)
   | Done  (** The write or the removal is done. *)
+  | Found of found list
+  | Stated of string  (** The file's version now. *)
   | Missing of string  (** Nothing is at this path. *)
   | Refused of string  (** The server does not allow it, and why. *)
+  | Unsupported  (** The server does not answer this kind of request; teagent does without it. *)
+  | Unavailable of string  (** The server cannot be reached now, and why; asking later may work. *)

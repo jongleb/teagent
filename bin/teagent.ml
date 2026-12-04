@@ -571,7 +571,7 @@ let () =
                         (match change.after with Some _ -> "  restored " | None -> "  removed ")
                         ^ (change.path :> string))
                       changes))
-          | Error (`Tools (Not_found reason | Denied reason | Conflict reason)) ->
+          | Error (`Tools (Not_found reason | Denied reason | Conflict reason | Unavailable reason)) ->
               prerr_endline
                 ("Nothing was undone, so none of your own edits are lost. " ^ reason
                ^ "\nThese files changed after the session; undo them by hand, or keep them.");

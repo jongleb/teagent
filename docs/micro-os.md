@@ -314,13 +314,21 @@ protocol (`docs/live.md`, "Servers of a scheme"), and a program's server is moun
 `Server.Program.answered`. To the kernel it is a root like any other: only a handle on
 `Under /scratch` reaches it, with the rights the handle holds, an ambient `read "/scratch/a"` is
 `Denied`, mounts such as `Hidden` on `/scratch/private` hold, and every call through it is
-journaled as the plain call it became. `Tools.read` asks `Read`, `Tools.grep` walks `List` from
-the root, and a write or an edit is staged in the overlay like any other: the server sees it only
-when the person approves the diff and `Tools.commit` asks `Write` or `Remove`, after checking with
-`Read` that the file is still what the overlay started from. `Missing` is a missing file,
-`Refused why` is `Denied` with the reason, and a server that raises is refused the same way. A
-contained shell does not see a served root, as it sees no root. A property test checks that a
-served root reads, writes, removes and greps like the folder its program keeps.
+journaled as the plain call it became. `Tools.read` asks `Read`, and keeps the version a
+`Contents` carries. `Tools.grep` asks `Search` once; a server that answers `Unsupported` is walked
+with `List` and `Read` instead. A write or an edit is staged in the overlay like any other: the
+server sees it only when the person approves the diff and `Tools.commit` asks `Write` or `Remove`,
+after checking that the file is still what the overlay started from: by `Stat` against the version
+kept from the read, or, when there is none or the server does not answer `Stat`, by reading it
+again. A grep's reads and a commit's checks and writes to a server go eight at a time. `Missing` is
+a missing file, `Refused why` is `Denied` with the reason, and a server that raises is refused the
+same way. `Unavailable why` (a remote server whose link dropped) is `Tools.Unavailable`: the
+program sees `Conflict "…: the mount is offline: why; try again later"`, a grep fails the same way
+rather than finding less, and a commit writes nothing and says to try again later, never that the
+file changed. A contained shell does not see a served root, as it sees no root. A property test
+checks that a served root reads, writes, removes and greps like the folder its program keeps; a
+second test checks a remote server: one `Search` per grep, `Stat` and `Write` alone on commit, and
+the offline answers.
 
 ### Jobs
 

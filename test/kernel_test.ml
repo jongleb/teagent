@@ -2779,7 +2779,7 @@ let () =
                   in
                   let found =
                     List.sort_uniq compare
-                      (List.map (fun (found : Tools.found) -> found.path) (Lwt_main.run (Tools.grep workspace ~pattern:"." ~glob:"/scratch/**")))
+                      (List.map (fun (found : Tools.found) -> found.path) (Result.value ~default:[] (Lwt_main.run (Tools.grep workspace ~pattern:"." ~glob:"/scratch/**"))))
                   in
                   kept
                   && found
@@ -2846,7 +2846,7 @@ let () =
               Ok (Ok (Finished read, _)),
               Ok (Ok (Finished secret, _)),
               Ok (),
-              Contents "alpha\nbeta\n",
+              Contents { text = "alpha\nbeta\n"; version = None },
               [ (Steps, steps) ],
               Refused "the server stopped: Stopped",
               Refused "the server failed: the server asked for tasks, and a server's tasks are not run yet" )
@@ -2859,9 +2859,133 @@ let () =
                    | Ok (Ok (Finished (Ok value), _)) -> Value.to_elm value
                    | Ok (Ok (Finished (Error _), _)) -> "the program failed"
                    | _ -> "the program did not finish")
-                   (match after with Contents text -> String.escaped text | _ -> "no contents")
+                   (match after with Contents { text; _ } -> String.escaped text | _ -> "no contents")
                    (match stopped with Refused why -> why | _ -> "answered")
                    (match tasked with Refused why -> why | _ -> "answered")) );
+      ( "a remote mount searches once, commits by version without reading back, and says when it is offline",
+        fun () ->
+          let files = Hashtbl.create 8 and versions = Hashtbl.create 8 and clock = ref 0 in
+          let online = ref true and asked = ref [] and flying = ref 0 and most = ref 0 in
+          let put path text =
+            incr clock;
+            Hashtbl.replace files path text;
+            Hashtbl.replace versions path (string_of_int !clock)
+          in
+          List.iter (fun (path, text) -> put path text)
+            [ ("api/config.ml", "let parse_config x = x\n"); ("api/main.ml", "let () = parse_config ()\n"); ("secret/key.ml", "parse_config\n"); ("readme.md", "nothing\n") ];
+          let answer (request : Scheme.request) =
+            incr flying;
+            most := max !most !flying;
+            let* () = Lwt.pause () in
+            decr flying;
+            asked := (match request with List _ -> "list" | Read _ -> "read" | Write _ -> "write" | Remove _ -> "remove" | Search _ -> "search" | Stat _ -> "stat") :: !asked;
+            Lwt.return
+              (match (!online, request) with
+              | false, _ -> Scheme.Unavailable "the ssh link dropped"
+              | true, Search { pattern; glob } ->
+                  Found
+                    (Hashtbl.fold
+                       (fun path text found ->
+                         List.map (fun (hit : Tools.found) -> { Scheme.path; line = hit.line; text = hit.text }) (Tools.search ~pattern ~glob ~path text)
+                         @ found)
+                       files [])
+              | true, Stat path -> Option.fold ~none:(Scheme.Missing path) ~some:(fun version -> Scheme.Stated version) (Hashtbl.find_opt versions path)
+              | true, Read path ->
+                  Option.fold ~none:(Scheme.Missing path)
+                    ~some:(fun text -> Scheme.Contents { text; version = Hashtbl.find_opt versions path })
+                    (Hashtbl.find_opt files path)
+              | true, Write { path; text } ->
+                  put path text;
+                  Done
+              | true, Remove path ->
+                  Hashtbl.remove files path;
+                  Hashtbl.remove versions path;
+                  Done
+              | true, List _ -> Unsupported)
+          in
+          let os, work = Result.get_ok (Os.serving "work" answer (Os.granted (fresh ()) ~net:[])) in
+          let os = Os.mounting [ (Result.get_ok (Tools.Path.of_rooted "/work/secret"), Tools.Hidden) ] os in
+          let workspace = Os.workspace os in
+          let at text = Result.get_ok (Tools.Path.of_rooted ("/work/" ^ text)) in
+          let during run =
+            asked := [];
+            let outcome = Lwt_main.run (run ()) in
+            (outcome, List.sort compare !asked)
+          in
+          let searched, searching = during (fun () -> Tools.grep workspace ~pattern:"parse_config" ~glob:"/work/**") in
+          let config = Result.get_ok (Lwt_main.run (Tools.read workspace (at "api/config.ml"))) in
+          let main = Result.get_ok (Lwt_main.run (Tools.read workspace (at "api/main.ml"))) in
+          let edits =
+            [
+              { Tools.path = at "api/config.ml"; before = Some config; after = Some "let parse_config x = x + 1\n" };
+              { path = at "api/main.ml"; before = Some main; after = Some "let () = parse_config 1\n" };
+              { path = at "api/new.ml"; before = None; after = Some "new\n" };
+            ]
+          in
+          let committed, committing = during (fun () -> Tools.commit workspace edits) in
+          let fresh_read = Result.get_ok (Lwt_main.run (Tools.read workspace (at "api/config.ml"))) in
+          put "api/config.ml" "changed remotely\n";
+          let clashed, clashing =
+            during (fun () ->
+                Tools.commit workspace [ { path = at "api/config.ml"; before = Some fresh_read; after = Some "mine\n" } ])
+          in
+          online := false;
+          let offline_read = Lwt_main.run (Tools.read workspace (at "api/main.ml")) in
+          let offline_grep = Lwt_main.run (Tools.grep workspace ~pattern:"x" ~glob:"/work/**") in
+          let offline_commit, offline_committing =
+            during (fun () -> Tools.commit workspace [ { path = at "readme.md"; before = Some "nothing\n"; after = Some "x\n" } ])
+          in
+          let handled =
+            Result.bind
+              (Os.granting [ ("work", handle (Under work) [ Read ]) ] os)
+              (fun os -> Ok (ran os (program "String" "readIn work \"api/main.ml\"")))
+          in
+          online := true;
+          let walked, walking =
+            let plain (request : Scheme.request) =
+              match request with
+              | List "" ->
+                  Lwt.return
+                    (Scheme.Listing
+                       (List.init 20 (fun index -> { Scheme.name = Printf.sprintf "f%d.txt" index; kind = File; size = 1 })))
+              | Read _ -> answer request
+              | Search _ -> Lwt.return Scheme.Unsupported
+              | List _ | Write _ | Remove _ | Stat _ -> Lwt.return (Scheme.Missing "")
+            in
+            let os, _ = Result.get_ok (Os.serving "plain" plain (Os.granted (fresh ()) ~net:[])) in
+            most := 0;
+            during (fun () -> Tools.grep (Os.workspace os) ~pattern:"x" ~glob:"/plain/**")
+          in
+          let offline_text = function
+            | Ok (Ok (Run.Finished (Error (`Failed (Value.V_constr { constructor = { name = "Conflict"; _ }; arguments = [ V_string text ] }))), _)) -> Some text
+            | _ -> None
+          in
+          match
+            ( (Result.map (List.map (fun (found : Tools.found) -> found.path)) searched, searching),
+              (committed, committing),
+              (clashed, clashing),
+              (offline_read, offline_grep, offline_commit, offline_committing),
+              Result.to_option handled |> Option.map offline_text |> Option.join,
+              (Result.map List.length walked, List.length walking, !most) )
+          with
+          | ( (Ok [ "/work/api/config.ml"; "/work/api/main.ml" ], [ "search" ]),
+              (Ok (), [ "stat"; "stat"; "stat"; "write"; "write"; "write" ]),
+              (Error (`Tools (Tools.Conflict _)), [ "stat" ]),
+              ( Error (`Tools (Tools.Unavailable _)),
+                Error (`Tools (Tools.Unavailable _)),
+                Error (`Tools (Tools.Unavailable why)),
+                [ "read" ] ),
+              Some text,
+              (Ok 0, 20, most) )
+            when holds "try again later" why && holds "the mount is offline" text && holds "try again later" text && most > 1 && most <= 8
+                 && Hashtbl.find_opt files "api/config.ml" = Some "changed remotely\n" ->
+              ()
+          | (found, searching), (_, committing), (_, clashing), (_, _, _, offline), _, (_, walking, most) ->
+              failwith
+                (Printf.sprintf "remote: search [%s] asked [%s]; commit asked [%s]; clash asked [%s]; offline asked [%s]; walk %d requests, %d at once"
+                   (match found with Ok found -> String.concat ", " found | Error _ -> "error")
+                   (String.concat ", " searching) (String.concat ", " committing) (String.concat ", " clashing)
+                   (String.concat ", " offline) walking most) );
       ( "an attached client sees how far past its quota a job went",
         fun () ->
           let quota = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:10 ~seconds:60 ~shells:5) in

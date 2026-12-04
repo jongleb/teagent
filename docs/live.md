@@ -152,3 +152,11 @@ server job` keeps that model between requests, charges each request's steps to t
 program's own budget, `Each n`, bounds one request) and answers `Refused` once the job ends or
 when the program fails, saying why. `Os.serving name (Server.Program.answered served) os` mounts
 it as the root `/name` (R-T168): see `docs/micro-os.md`, "Served roots".
+
+A host can also mount a server it writes itself, such as one that reaches a remote daemon over
+ssh (R-T178). The OCaml protocol, `Scheme.request` and `Scheme.response`, has more than an Elm
+server speaks: `Search { pattern; glob }` answered by `Found` lines, `Stat path` answered by
+`Stated version`, `Contents { text; version }` with the version `Stat` would give, `Unsupported`
+for a request a server does not answer, and `Unavailable why` when it cannot be reached now. An
+Elm server answers `Search` and `Stat` with `Unsupported` and its contents carry no version, so
+teagent walks and reads it instead; the keys of an ssh link stay in the host's closure.

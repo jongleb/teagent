@@ -155,8 +155,13 @@ compile after 4 rounds."
 2. It writes the staged changes into the copy, so the command sees the program's edits.
 3. It runs the command in a sandbox, Seatbelt on macOS and bubblewrap on Linux, with these
    rules: **no network** except through teagent's proxy to the hosts the profile lists,
-   **writing only inside the copy** and its own temporary folder, and reading as
-   [the profile](#the-profile) allows. Package managers keep their caches in that temporary
+   **writing only inside the copy** and its own temporary folder (`TMPDIR`), and reading as
+   [the profile](#the-profile) allows. One exception on macOS: Apple's `diff` writes a piped
+   input to `/tmp/diff.XXXXXXXX` whatever `TMPDIR` says, so files `/tmp/diff.*` may be written
+   too, and those the command leaves are deleted when it ends, even when it is killed. Any
+   other write to `/tmp` is refused, and the output names it:
+   `teagent: the sandbox refused writing /private/tmp/…`, so a tool that needs one shows up at
+   once. Package managers keep their caches in that temporary
    folder, so `npm install` and `pip download` work; the caches go when the command ends.
    The command gets only the environment variables a toolchain needs (`PATH`, `HOME`, the
    locale, `TERM`, and the opam, cargo, go, node, python and Xcode ones), never API keys or

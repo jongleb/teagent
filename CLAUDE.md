@@ -7,7 +7,7 @@ Coding agent на OCaml. Модель пишет программу на Dartea 
 ## Инварианты (не нарушать)
 - Архитектура TEA: в Elm нет сайд-эффектов. Программа модели — чистое значение-описание (`Task`/`Cmd`), харнесс — её рантайм. Kernel `Agent_*`/`Task_*` и `interp` только строят описание и никогда не выполняют IO; выполняет только handler.
 - Эффекты выполняются ТОЛЬКО через handler в lib/effect. Никаких Unix/Lwt_io вне lib/tools.
-- `Handler.staged` держит write/edit в overlay до `Tools.commit`. Процесс `shell` всегда видит тот же вид файлов, что и программа: в режиме `Contained` (по умолчанию) он идёт в APFS-клоне с overlay под Seatbelt (нет сети, запись только в клон), и всё записанное возвращается в overlay; в `Open` — только при пустом overlay, иначе `Blocked` и остаток задачи; `Disabled` — код 126.
+- `Handler.staged` держит write/edit в overlay до `Tools.commit`. Процесс `shell` всегда видит тот же вид файлов, что и программа: в режиме `Contained` (по умолчанию) он идёт в APFS-клоне с overlay под Seatbelt (нет сети, запись только в клон и, на macOS, в `/tmp/diff.*` для Apple diff; остатки удаляются), и всё записанное возвращается в overlay; в `Open` — только при пустом overlay, иначе `Blocked` и остаток задачи; `Disabled` — код 126.
 - Интерпретируем Ir.Ast (vendor/dartea/lib/ir), не typed AST.
 - Правки в vendor/dartea — только Data.Kernel, lib/prelude и public_name в dune. Прелюдия Agent живёт в teagent (lib/agent/Agent.elm), не в Dartea. Тесты Dartea (`dune test --root .` из vendor/dartea) должны оставаться зелёными.
 - Своя реализация LLM-клиента. Никаких внешних AI-библиотек.

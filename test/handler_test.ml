@@ -753,6 +753,26 @@ let () =
          match (made, List.sort compare (List.map (fun (change : Tools.change) -> (change.path :> string)) written)) with
          | 0, [ "kept.exe"; "src.ml" ] when Str.string_match (Str.regexp ".*git ignores them: build/out, cli.exe, old.exe") (String.concat " " (String.split_on_char (Char.chr 10) ran.out)) 0 -> None
          | _, paths -> Some ("harvest: files git ignores were staged, or tracked ones dropped: [" ^ String.concat ", " paths ^ "] " ^ ran.out));
+        (match Sys.file_exists "/usr/bin/sandbox-exec" with
+         | false -> None
+         | true ->
+             let workspace = fresh () in
+             let probe = Printf.sprintf "teagent-probe-%d.txt" (Unix.getpid ()) in
+             let left = Printf.sprintf "/private/tmp/diff.teagent%d" (Unix.getpid ()) in
+             let ran, _ =
+               Lwt_main.run
+                 (Tools.contained (Tools.at workspace) []
+                    (Printf.sprintf "printf a | diff - /etc/hosts >/dev/null; echo \"diff $?\"; printf x > %s; echo x > /tmp/%s" left probe))
+             in
+             let holds piece = Str.string_match (Str.regexp (".*" ^ Str.quote piece)) (String.concat " " (String.split_on_char '\n' ran.out)) 0 in
+             match
+               ( holds "diff 1",
+                 holds ("teagent: the sandbox refused writing /private/tmp/" ^ probe),
+                 Sys.file_exists left,
+                 Sys.file_exists ("/private/tmp/" ^ probe) )
+             with
+             | true, true, false, false -> None
+             | _ -> Some ("contained: diff could not use /tmp, a diff file was left, or a refused write was not named\n" ^ ran.out));
         (let lines pattern text =
            List.map (fun (found : Tools.found) -> found.line) (Tools.search ~pattern ~glob:"**" ~path:"a.py" text)
          in

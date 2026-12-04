@@ -733,7 +733,8 @@ let contained workspace staged command =
                    (allow ipc-posix-shm-read-data ipc-posix-shm-read-metadata)\n\
                    %s%s(deny file-read* %s)\n\
                    (allow file-write* (subpath %S) (literal \"/dev/null\") \
-                   (literal \"/dev/zero\") (regex #\"^/dev/fd/\") (regex #\"^/dev/tty\"))\n"
+                   (literal \"/dev/zero\") (regex #\"^/dev/fd/\") (regex #\"^/dev/tty\") \
+                   (regex #\"^/private/tmp/diff\\.[^/]+$\"))\n"
                   (Option.fold ~none:""
                      ~some:(fun (_, port) ->
                        Printf.sprintf "(allow network-outbound (remote tcp \"localhost:%d\"))\n" port)
@@ -780,6 +781,22 @@ let contained workspace staged command =
                     proxy
                 @ guarded) )
       in
+      let diffs () =
+        match sandbox with
+        | `Bubblewrap -> []
+        | `Seatbelt -> (
+            match Sys.readdir "/private/tmp" with
+            | names ->
+                List.filter_map
+                  (fun name ->
+                    let path = Filename.concat "/private/tmp" name in
+                    match (String.starts_with ~prefix:"diff." name, Unix.lstat path) with
+                    | true, { st_kind = S_REG; st_uid; _ } when st_uid = Unix.getuid () -> Some path
+                    | _ | (exception Unix.Unix_error _) -> None)
+                  (Array.to_list names)
+            | exception Sys_error _ -> [])
+      in
+      let earlier = diffs () and started = Unix.gettimeofday () in
       Lwt.finalize
         (fun () ->
           Lwt.catch
@@ -1112,6 +1129,47 @@ let contained workspace staged command =
                         }
                   in
                   let* done_ =
+                    match (sandbox, Str.string_match (Str.regexp ".*Operation not permitted") (String.concat " " (String.split_on_char '\n' done_.out)) 0) with
+                    | `Bubblewrap, _ | `Seatbelt, false -> Lwt.return done_
+                    | `Seatbelt, true ->
+                        let+ logged =
+                          let { Unix.tm_year; tm_mon; tm_mday; tm_hour; tm_min; tm_sec; _ } = Unix.localtime (started -. 1.) in
+                          ran_in ~cwd:"/" "/usr/bin/log"
+                            [|
+                              "log";
+                              "show";
+                              "--style";
+                              "compact";
+                              "--start";
+                              Printf.sprintf "%04d-%02d-%02d %02d:%02d:%02d" (tm_year + 1900) (tm_mon + 1) tm_mday tm_hour tm_min tm_sec;
+                              "--predicate";
+                              "sender == \"Sandbox\" AND eventMessage CONTAINS \" file-write\" AND eventMessage CONTAINS \" /private/tmp/\"";
+                            |]
+                        in
+                        match
+                          List.sort_uniq String.compare
+                            (List.filter_map
+                               (fun line ->
+                                 match Str.search_forward (Str.regexp "deny([0-9]+) file-write[a-z-]* \\(/private/tmp/.*\\)$") line 0 with
+                                 | _ -> Some (Str.matched_group 1 line)
+                                 | exception Not_found -> None)
+                               (String.split_on_char '\n' logged.out))
+                        with
+                        | [] -> done_
+                        | refused ->
+                            {
+                              done_ with
+                              out =
+                                done_.out
+                                ^ String.concat ""
+                                    (List.map
+                                       (fun path ->
+                                         "\nteagent: the sandbox refused writing " ^ path
+                                         ^ "; outside the copy only /tmp/diff.* may be written\n")
+                                       refused);
+                            }
+                  in
+                  let* done_ =
                     let+ appeared = dotted "" in
                     match List.filter (fun path -> not (List.mem path hidden)) appeared with
                     | [] -> done_
@@ -1197,6 +1255,9 @@ let contained workspace staged command =
           Option.iter
             (fun (listening, _) -> try Unix.close listening with Unix.Unix_error _ -> ())
             proxy;
+          List.iter
+            (fun path -> try Unix.unlink path with Unix.Unix_error _ -> ())
+            (List.filter (fun path -> not (List.mem path earlier)) (diffs ()));
           Lwt.catch (fun () -> removed base) (fun _ -> Lwt.return_unit))
 
 let commit workspace changes =

@@ -528,7 +528,8 @@ with `Os.spaced`; a profile's `"space"` (MiB) and a child OS only lower it. Like
 it is not part of the image.
 
 A pack's manifest is a list of `Handler.Ceiling.grant`s: a driver module with `Reads` (its
-`Pure` calls) or `Acts` (all of them), one call by name, `Files` or `Commands`.
+`Pure` calls) or `Acts` (all of them), one call by name, `Files`, `Commands`, or `Hosts`
+(`fetch` to those hosts alone).
 `Handler.ceiled grants ~class_of handler` refuses every other call before the handler sees it, so
 the policy layer never asks the person about a call outside the manifest, and the program gets
 the same refusal a rule would give. Ceilings stack: two of them allow only what both grant.

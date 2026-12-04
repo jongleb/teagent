@@ -1,0 +1,4 @@
+(library
+ (name canvas)
+ (public_name teagent.canvas)
+ (libraries value wire yojson))

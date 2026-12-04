@@ -77,3 +77,36 @@ message, which goes to `Live.updated`. A listen is a task around the call `liste
 host answers it with the source's data as `Value.V_json`, and runs it again each time that data
 changes. Subscriptions depend on the model, so the host reads `Live.listening` again after each
 update.
+
+## Canvas
+
+A view may hold a canvas (R-T174), built with the `Canvas` module every long-lived program can
+import, as an ordinary value:
+
+```elm
+view model =
+    Canvas.gl
+        { width = 320
+        , height = 240
+        , vertex = "attribute vec2 position; uniform float time; void main() { … }"
+        , fragment = "precision mediump float; void main() { … }"
+        , meshes = [ { mode = Triangles, attributes = [ { name = "position", size = 2, data = [ 0, 0, 1, 0, 0, 1 ] } ] } ]
+        , uniforms = [ ( "time", Time ) ]
+        }
+        |> Canvas.onPointer Pointed
+```
+
+`Canvas.draw { width, height } shapes` is the same for Canvas 2D: `Path` (segments, a fill, a
+stroke), `Text` and `Image`. Shader source is a string and a mesh is a flat list of floats per
+attribute.
+
+The program is asked only for events. Frames run in the shell: a `Time` uniform is the seconds since the
+canvas was first drawn, set by the shell on every frame, so an animation needs no `update`.
+On the host, `Canvas.of_value` parses the canvas in a view into `Canvas.t`, refusing a mesh whose
+attributes disagree on the vertex count, a part of a vertex, a size outside 1 to 4, a `mat4`
+without 16 floats, a name that is not GLSL, a name used twice, an empty shader or a number that
+is not finite. `Canvas.to_json` is what the display channel carries and `Canvas.of_json` reads it
+back unchanged. `pointer` is the `Wire` path from the canvas to its handler: the shell sends it
+with `Canvas.pointer Down ~x ~y` as the argument, and `Live.message` turns it into the message.
+Shaders and meshes are part of the view, so they count against the program's space (R-T141): a
+view whose meshes outgrow it fails with `Too_large` before the host sees it.

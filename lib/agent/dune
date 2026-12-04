@@ -1,6 +1,6 @@
 (rule
  (target agent.ml)
- (deps Agent.elm Handles.elm Live.elm)
+ (deps Agent.elm Handles.elm Live.elm Canvas.elm)
  (action
   (with-stdout-to
    agent.ml
@@ -11,6 +11,8 @@
     (cat Handles.elm)
     (echo "|elm}\n\nlet live = {elm|")
     (cat Live.elm)
+    (echo "|elm}\n\nlet canvas = {elm|")
+    (cat Canvas.elm)
     (echo "|elm}\n")))))
 
 (library

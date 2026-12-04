@@ -2164,6 +2164,210 @@ let () =
                 (Printf.sprintf "a page steered a request: asked %s, fetched %s"
                    (String.concat " | " (List.map Device.text !asked))
                    (String.concat " | " (List.map snd !fetched))) );
+      ( "a canvas a widget draws reaches the shell as it was built, and back",
+        fun () ->
+          let literal number = Printf.sprintf "(%.2f)" number in
+          let color (shade : Canvas.color) =
+            Printf.sprintf "{ red = %s, green = %s, blue = %s, alpha = %s }" (literal shade.red) (literal shade.green)
+              (literal shade.blue) (literal shade.alpha)
+          in
+          let listed items = "[ " ^ String.concat ", " items ^ " ]" in
+          let segment : Canvas.segment -> string = function
+            | Move_to (x, y) -> "MoveTo " ^ literal x ^ " " ^ literal y
+            | Line_to (x, y) -> "LineTo " ^ literal x ^ " " ^ literal y
+            | Quad_to (a, b, c, d) -> String.concat " " ("QuadTo" :: List.map literal [ a; b; c; d ])
+            | Cubic_to (a, b, c, d, e, f) -> String.concat " " ("CubicTo" :: List.map literal [ a; b; c; d; e; f ])
+            | Arc { x; y; radius; from; to_ } ->
+                Printf.sprintf "Arc { x = %s, y = %s, radius = %s, from = %s, to = %s }" (literal x) (literal y)
+                  (literal radius) (literal from) (literal to_)
+            | Close -> "Close"
+          in
+          let shape : Canvas.shape -> string = function
+            | Path { segments; fill; stroke } ->
+                Printf.sprintf "Path { segments = %s, fill = %s, stroke = %s }"
+                  (listed (List.map segment segments))
+                  (Option.fold ~none:"Nothing" ~some:(fun shade -> "Just " ^ color shade) fill)
+                  (Option.fold ~none:"Nothing"
+                     ~some:(fun (shade, width) -> Printf.sprintf "Just { color = %s, width = %s }" (color shade) (literal width))
+                     stroke)
+            | Text { x; y; text; size; color = shade } ->
+                Printf.sprintf "Text { x = %s, y = %s, text = %S, size = %s, color = %s }" (literal x) (literal y) text
+                  (literal size) (color shade)
+            | Image { x; y; width; height; source } ->
+                Printf.sprintf "Image { x = %s, y = %s, width = %s, height = %s, source = %S }" (literal x) (literal y)
+                  (literal width) (literal height) source
+          in
+          let uniform : Canvas.uniform -> string = function
+            | Float a -> "Float " ^ literal a
+            | Vec2 (a, b) -> String.concat " " ("Vec2" :: List.map literal [ a; b ])
+            | Vec3 (a, b, c) -> String.concat " " ("Vec3" :: List.map literal [ a; b; c ])
+            | Vec4 (a, b, c, d) -> String.concat " " ("Vec4" :: List.map literal [ a; b; c; d ])
+            | Mat4 values -> "Mat4 " ^ listed (List.map literal (Array.to_list values))
+            | Time -> "Time"
+          in
+          let mode_name : Canvas.mode -> string = function
+            | Triangles -> "Triangles"
+            | Triangle_strip -> "TriangleStrip"
+            | Triangle_fan -> "TriangleFan"
+            | Lines -> "Lines"
+            | Line_strip -> "LineStrip"
+            | Points -> "Points"
+          in
+          let source (width, height, picture, pointer) =
+            let canvas =
+              match picture with
+              | `Gl (vertex, fragment, meshes, uniforms) ->
+                  Printf.sprintf
+                    "gl { width = %d, height = %d, vertex = %S, fragment = %S, meshes = %s, uniforms = %s }" width height
+                    vertex fragment
+                    (listed
+                       (List.map
+                          (fun (mode, attributes) ->
+                            Printf.sprintf "{ mode = %s, attributes = %s }" (mode_name mode)
+                              (listed
+                                 (List.map
+                                    (fun (name, size, data) ->
+                                      Printf.sprintf "{ name = %S, size = %d, data = %s }" name size
+                                        (listed (List.map literal data)))
+                                    attributes)))
+                          meshes))
+                    (listed (List.map (fun (name, value) -> Printf.sprintf "( %S, %s )" name (uniform value)) uniforms))
+              | `Drawn shapes -> Printf.sprintf "draw { width = %d, height = %d } %s" width height (listed (List.map shape shapes))
+            in
+            "module Painting exposing (main)\n\nimport Canvas exposing (..)\nimport Live\n\n\n\
+             type Msg\n    = Pointed Pointer\n\n\n\
+             main : Live.Program Int Msg (Canvas Msg)\nmain =\n    Live.program\n\
+            \        { init = ( 0, Cmd.none )\n\
+            \        , update = \\msg model -> case msg of\n                Pointed _ -> ( model + 1, Cmd.none )\n\
+            \        , view = \\_ -> (" ^ canvas ^ ")"
+            ^ (match pointer with `Pointed -> " |> onPointer Pointed" | `Still -> "")
+            ^ "\n        , subscriptions = \\_ -> Sub.none\n        }\n"
+          in
+          let main : Value.global = { module_name = "Painting"; name = "main" } in
+          let drawn ?space described =
+            match Lang.compile_modules Lang.Calls.pure [ ("Painting", source described) ] ~entries:[ main ] with
+            | Error report -> Error (`Live report)
+            | Ok modules ->
+                let program = Interp.load ~budget:(Each 1_000_000) ?space modules in
+                Result.bind (Live.started program main) (fun (live, _) ->
+                    Result.map (fun view -> (live, view)) (Live.drawn live))
+          in
+          let shown (canvas : Canvas.t) =
+            ( canvas.width,
+              canvas.height,
+              (match canvas.picture with
+              | Gl { vertex; fragment; meshes; uniforms } ->
+                  `Gl
+                    ( vertex,
+                      fragment,
+                      List.map
+                        (fun (mesh : Canvas.mesh) ->
+                          ( mesh.mode,
+                            List.map
+                              (fun (attribute : Canvas.attribute) -> (attribute.name, attribute.size, Array.to_list attribute.data))
+                              mesh.attributes ))
+                        meshes,
+                      uniforms )
+              | Drawn shapes -> `Drawn shapes),
+              match canvas.pointer with Some _ -> `Pointed | None -> `Still )
+          in
+          let open QCheck2.Gen in
+          let float = map (fun quarter -> Float.of_int quarter /. 4.) (int_range (-400) 400) in
+          let words = string_size ~gen:(oneof_list [ 'a'; 'b'; 'z'; ' '; '(' ; ')'; ';'; '.' ]) (int_range 1 30) in
+          let shade = map (fun (red, green, blue, alpha) -> { Canvas.red; green; blue; alpha }) (quad float float float float) in
+          let segment : Canvas.segment t =
+            oneof
+              [
+                map2 (fun x y -> Canvas.Move_to (x, y)) float float;
+                map2 (fun x y -> Canvas.Line_to (x, y)) float float;
+                map (fun (a, b, (c, d)) -> Canvas.Quad_to (a, b, c, d)) (triple float float (pair float float));
+                map
+                  (fun ((a, b, c), (d, e, f)) -> Canvas.Cubic_to (a, b, c, d, e, f))
+                  (pair (triple float float float) (triple float float float));
+                map (fun ((x, y, radius), (from, to_)) -> Canvas.Arc { x; y; radius; from; to_ }) (pair (triple float float float) (pair float float));
+                return Canvas.Close;
+              ]
+          in
+          let shape : Canvas.shape t =
+            oneof
+              [
+                map3
+                  (fun segments fill stroke -> Canvas.Path { segments; fill; stroke })
+                  (list_size (int_bound 4) segment) (option shade) (option (pair shade float));
+                map (fun ((x, y, size), (text, color)) -> Canvas.Text { x; y; text; size; color }) (pair (triple float float float) (pair words shade));
+                map (fun ((x, y), (width, height), source) -> Canvas.Image { x; y; width; height; source })
+                  (triple (pair float float) (pair float float) words);
+              ]
+          in
+          let uniform : Canvas.uniform t =
+            oneof
+              [
+                map (fun a -> Canvas.Float a) float;
+                map2 (fun a b -> Canvas.Vec2 (a, b)) float float;
+                map3 (fun a b c -> Canvas.Vec3 (a, b, c)) float float float;
+                map (fun (a, b, c, d) -> Canvas.Vec4 (a, b, c, d)) (quad float float float float);
+                map (fun values -> Canvas.Mat4 (Array.of_list values)) (list_size (return 16) float);
+                return Canvas.Time;
+              ]
+          in
+          let mesh =
+            int_bound 4 >>= fun vertices ->
+            pair
+              (oneof_list Canvas.[ Triangles; Triangle_strip; Triangle_fan; Lines; Line_strip; Points ])
+              (int_range 1 3 >>= fun count ->
+               flatten_list
+                 (List.init count (fun index ->
+                      int_range 1 4 >>= fun size ->
+                      map (fun data -> ("a" ^ string_of_int index, size, data)) (list_size (return (vertices * size)) float))))
+          in
+          let picture =
+            oneof
+              [
+                map
+                  (fun ((vertex, fragment), meshes, uniforms) ->
+                    `Gl (vertex, fragment, meshes, List.mapi (fun index value -> ("u" ^ string_of_int index, value)) uniforms))
+                  (triple (pair words words) (list_size (int_bound 3) mesh) (list_size (int_bound 3) uniform));
+                map (fun shapes -> `Drawn shapes) (list_size (int_bound 5) shape);
+              ]
+          in
+          property "a canvas a widget draws reaches the shell as it was built, and back" ~count:80
+            ~print:(fun described -> source described)
+            (quad (int_range 1 2000) (int_range 1 2000) picture (oneof_list [ `Pointed; `Still ]))
+            (fun described ->
+              match drawn described with
+              | Error _ -> false
+              | Ok (live, view) -> (
+                  match Canvas.of_value view with
+                  | Error _ -> false
+                  | Ok canvas ->
+                      shown canvas = described
+                      && Result.map shown (Canvas.of_json (Yojson.Safe.from_string (Yojson.Safe.to_string (Canvas.to_json canvas))))
+                         = Ok described
+                      && Option.fold ~none:true
+                           ~some:(fun steps ->
+                             match
+                               Result.bind
+                                 (Live.message live ~view steps [ Canvas.pointer Down ~x:1. ~y:2. ])
+                                 (Live.updated live)
+                             with
+                             | Ok (moved, _) -> (
+                                 match Result.map (fun view -> Canvas.of_value view) (Live.drawn moved) with
+                                 | Ok (Ok _) -> true
+                                 | _ -> false)
+                             | Error _ -> false)
+                           canvas.pointer));
+          let broken =
+            (12, 12, `Gl ("v", "f", [ (Canvas.Triangles, [ ("a0", 2, [ 1.; 2.; 3. ]) ]) ], []), `Still)
+          and uneven =
+            (12, 12, `Gl ("v", "f", [ (Canvas.Lines, [ ("a0", 1, [ 1.; 2. ]); ("a1", 2, [ 1.; 2. ]) ]) ], []), `Still)
+          and huge = (12, 12, `Gl ("v", "f", [ (Canvas.Points, [ ("a0", 1, List.init 2000 Float.of_int) ]) ], []), `Still) in
+          match
+            ( Result.map (fun (_, view) -> Canvas.of_value view) (drawn broken),
+              Result.map (fun (_, view) -> Canvas.of_value view) (drawn uneven),
+              drawn ~space:16_000 huge )
+          with
+          | Ok (Error _), Ok (Error _), Error (`Interp (Interp.Too_large _)) -> ()
+          | _ -> failwith "a canvas with a broken mesh was taken, or one past its space was drawn" );
       ( "a call beyond the manifest is refused before any layer, and ceilings meet",
         fun () ->
           let program = Interp.load ~budget:(Total 1) [] in

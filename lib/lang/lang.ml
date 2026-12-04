@@ -145,7 +145,7 @@ module Skill = struct
               (fun name ->
                 match
                   ( String.equal name expected,
-                    List.mem name ("Main" :: "Agent" :: "Live" :: "Policy" :: List.map named Device.all) )
+                    List.mem name ("Main" :: "Agent" :: "Live" :: "Canvas" :: "Policy" :: List.map named Device.all) )
                 with
                 | true, false -> Ok name
                 | false, _ -> Error ("the module is called " ^ name ^ ", not " ^ expected)
@@ -629,7 +629,7 @@ let compile calls source =
             ]
 
 let compile_modules calls sources ~entries =
-  let reserved = "Main" :: "Agent" :: "Live" :: "Policy" :: List.map named (Device.all @ calls.Calls.plugged) in
+  let reserved = "Main" :: "Agent" :: "Live" :: "Canvas" :: "Policy" :: List.map named (Device.all @ calls.Calls.plugged) in
   match
     ( List.find_opt (fun (_, source) -> Option.is_some (found "Elm.Kernel" source)) sources,
       List.find_opt (fun (name, _) -> List.mem name reserved) sources )
@@ -672,7 +672,7 @@ let compile_modules calls sources ~entries =
                 (Calls.modules
                    { calls with plugged = List.filter (fun device -> List.mem (named device) wanted) calls.plugged }
                    (List.filter (fun (skill : Skill.t) -> List.mem skill.name wanted) installed)
-                @ (("Live", Agent.live) :: sources))))
+                @ (("Live", Agent.live) :: ("Canvas", Agent.canvas) :: sources))))
       in
       match outcome.errors with
       | _ :: _ as errors ->

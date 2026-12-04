@@ -111,6 +111,12 @@ let refused ~name reason =
   | [ "api"; module_name; _ ] -> failed module_name "Declined" reason
   | _ -> Value.V_string reason
 
+let unreachable ~name reason =
+  match String.split_on_char '.' name with
+  | "fetch" :: _ -> failed "Fetch" "Unreachable" reason
+  | "model" :: _ -> failed "Model" "Unreachable" reason
+  | _ -> refused ~name reason
+
 let searched apis query =
   let contains text piece =
     let rec at index =

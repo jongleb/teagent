@@ -108,7 +108,15 @@ module Model = struct
             let* outcome =
               Lwt.pick
                 [
-                  Lwt.map (fun replied -> `Replied replied) (model.answer ~system ~limit:(Job.held held - estimate) messages);
+                  Lwt.map
+                    (fun replied -> `Replied replied)
+                    (Lwt.catch
+                       (fun () -> model.answer ~system ~limit:(Job.held held - estimate) messages)
+                       (function
+                         | Lwt.Canceled as stop -> Lwt.reraise stop
+                         | problem ->
+                             Lwt.return
+                               (Error (`Llm (Llm.Transport ("the model server failed: " ^ Printexc.to_string problem))))));
                   Lwt.map (fun ending -> `Ended ending) (Lwt.no_cancel (Job.ended job));
                 ]
             in

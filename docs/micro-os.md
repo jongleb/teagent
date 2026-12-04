@@ -227,9 +227,9 @@ logged under version 2, must replay exactly under every build of it.
 
 Added 2026-12-02. TeaIDE wants teagent to be its kernel (`~/Home/teaide/docs/kernel.md`): every
 effect in TeaIDE goes through teagent, whoever causes it. That turns the OS value into a
-capability system, the way seL4 and Zircon are built. Six pieces are built: handles (R-T163),
+capability system, the way seL4 and Zircon are built. Seven pieces are built: handles (R-T163),
 jobs (R-T164), roots outside the project (R-T168), the model, the person and fetch as servers
-(R-T166), channels (R-T165) and donated quotas (R-T167).
+(R-T166), channels (R-T165), donated quotas (R-T167) and supervision (R-T169).
 
 ### Handles
 
@@ -338,6 +338,7 @@ is what TeaIDE's Stop and budgets become (holes D55 and D56).
 | Ends granted by the host, the image of version 6 | `lib/os` | 36 |
 | `Person` and `Fetch` behind handles: their modules, ambient handles, plugging | `lib/device`, `lib/os` | 36 and 25 |
 | Donations: a job of kind `Donated`, `Exhausted`, `Job.donated` | `lib/job` | 25 |
+| Supervision: `Handler.supervised`, a raising model, `Crashed` | `Handler`, `lib/server`, `Session` | 35, 9 and 4 |
 
 The per-call path that is new is about 120 lines: the table lookup, the handler's check, and the
 check of plain calls against roots, which lets every path through when the OS binds none. The
@@ -407,6 +408,27 @@ donation: `Server.Model.turn model donation` holds its tokens there, and when th
 fit, it returns `` `Exhausted Tokens `` and the giver is untouched. A property test checks that
 a donation charges its giver exactly, is never larger than it was given, and that running out of
 it ends only itself; another checks a model turn that does not fit its donation.
+
+### Supervision (R-T169)
+
+A server's failure reaches whoever called it as a value, and never as an exception in the host.
+
+- **Servers the host answers.** `Handler.supervised ~name restart start inner` runs the server
+  `start ()` makes for the calls `name.*` and passes every other call to `inner`. When the server
+  raises, the call that met the failure gets it as its error (`Unreachable` for `Fetch` and
+  `Model`, the module's own refusal otherwise), the journal logs it as the call's result, so a
+  replay gives the same failure, and the server is started again from `start`, its last good
+  state, or stays down, as `restart` says: `Never`, or `Up_to n` restarts in all. A server that is
+  down fails its calls with why. A kill is not a failure: it ends the call as before.
+- **The model server.** A host's `answer` that raises gives the turn `Error (`Llm (Transport
+  reason))`, logged like any failed reply, and the turn is charged nothing.
+- **A child.** A session whose world raises (its handler, the model, the person) ends with
+  `Crashed reason` as its report and an `ended` event in its log, so the host that ran it under a
+  job gets a value. A spawned child's failure was already a value: its task's error.
+
+A property test drives a server that fails on a random script under each policy and checks what
+each call gets and how often the server starts; others crash a session at each of its calls and
+make the model server raise.
 
 ### Channels (R-T165)
 

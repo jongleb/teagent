@@ -35,6 +35,7 @@ type stop =
   | Open_hole of string
   | Cancelled
   | Killed of string
+  | Crashed of string
 
 type report = { ending : (string, stop) result; rounds : int list }
 
@@ -58,6 +59,7 @@ let explained = function
   | Open_hole question -> question
   | Cancelled -> "Stopped from outside."
   | Killed reason -> reason
+  | Crashed reason -> "The session failed: " ^ reason
 
 let solve ?(fuel = Run.unmetered) world ~on task =
   let os = ref world.os in

@@ -1205,6 +1205,107 @@ let () =
                   donation < 53 && Job.left giver Tokens = 10_000 && Lwt.state (Job.ended giver) = Sleep
                   && Lwt.state (Job.ended gift) = Return (Exhausted Tokens)
               | Error _ -> false) );
+      ( "a failing server reaches the program as a value and restarts as its policy says",
+        fun () ->
+          property "a failing server reaches the program as a value and restarts as its policy says"
+            QCheck2.Gen.(pair (option (int_bound 3)) (list_size (int_bound 10) bool))
+            (fun (policy, script) ->
+              let restart = Option.fold ~none:Handler.Never ~some:(fun most -> Handler.Up_to most) policy in
+              let starts = ref 0 and next = ref script and passed = ref 0 in
+              let start () =
+                incr starts;
+                {
+                  Handler.perform =
+                    (fun _ _ () ->
+                      match !next with
+                      | true :: rest ->
+                          next := rest;
+                          failwith "broken"
+                      | false :: rest ->
+                          next := rest;
+                          Lwt.return (Handler.Performed (Ok (Value.V_string "pong"), ()))
+                      | [] -> Lwt.return (Handler.Performed (Ok (Value.V_string "pong"), ())));
+                }
+              in
+              let inner =
+                {
+                  Handler.perform =
+                    (fun _ _ () ->
+                      incr passed;
+                      Lwt.return (Handler.Performed (Ok Value.V_unit, ())));
+                }
+              in
+              let supervised = Handler.supervised ~name:"probe" restart start inner in
+              let answers =
+                List.map
+                  (fun _ ->
+                    Lwt_main.run
+                      (Lwt.map
+                         (function Handler.Performed (result, ()) -> Some result | Blocked | Exhausted -> None)
+                         (supervised.perform (Call { name = "probe.ping"; argument = V_unit }) [] ())))
+                  script
+              in
+              let other = Lwt_main.run (supervised.perform (Read "a.txt") [] ()) in
+              let most = Option.value ~default:0 policy in
+              let rec expected restarts = function
+                | [] -> []
+                | broken :: rest -> (
+                    match (broken, restarts) with
+                    | false, _ -> `Answered :: expected restarts rest
+                    | true, used when used < most -> `Failed :: expected (used + 1) rest
+                    | true, _ -> `Failed :: List.map (fun _ -> `Down) rest)
+              in
+              let seen =
+                List.map
+                  (function
+                    | Some (Ok (Value.V_string "pong")) -> `Answered
+                    | Some (Error (Value.V_string reason)) when holds "server failed" reason -> `Failed
+                    | Some (Error (Value.V_string reason)) when holds "server is down" reason -> `Down
+                    | Some _ | None -> `Other)
+                  answers
+              in
+              let failures = List.length (List.filter (fun shown -> shown = `Failed) seen) in
+              seen = expected 0 script
+              && !starts = 1 + min failures most
+              && !passed = 1
+              && (match other with Handler.Performed (Ok V_unit, ()) -> true | _ -> false)) );
+      ( "a session whose world raises ends with the failure as a value",
+        fun () ->
+          property "a session whose world raises ends with the failure as a value" ~count:30
+            QCheck2.Gen.(int_range 1 6)
+            (fun broken ->
+              let os = Result.get_ok (handed (fresh ())) in
+              let calls = ref 0 in
+              let base = world os in
+              let report, events =
+                within (unlimited os)
+                  {
+                    base with
+                    handler =
+                      {
+                        perform =
+                          (fun tool sources state ->
+                            incr calls;
+                            match !calls = broken with
+                            | true -> failwith "the disk is gone"
+                            | false -> base.handler.perform tool sources state);
+                      };
+                  }
+              in
+              match (report.ending, List.rev (logged events)) with
+              | Error (Crashed reason), Ended said :: _ -> holds "the disk is gone" reason && holds reason said
+              | _ -> false) );
+      ( "a model server that raises gives the turn a failure and charges nothing",
+        fun () ->
+          property "a model server that raises gives the turn a failure and charges nothing" ~count:30
+            QCheck2.Gen.(string_size ~gen:printable (int_bound 30))
+            (fun text ->
+              let job = unlimited (Os.granted "/w" ~net:[]) in
+              let model = Server.Model.served ~longest:100 (fun ~system:_ ~limit:_ _ -> failwith "segfault") in
+              match Lwt_main.run (Server.Model.turn model job ~system:"Plan." [ { Llm.role = User; text } ]) with
+              | Error (`Llm (Llm.Transport reason)) ->
+                  holds "segfault" reason && Job.left job Tokens = max_int && Lwt.state (Job.ended job) = Sleep
+              | _ -> false) );
       ( "a replay numbers the channels the same",
         fun () ->
           property "a replay numbers the channels the same" ~count:60

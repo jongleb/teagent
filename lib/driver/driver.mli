@@ -39,6 +39,7 @@ type stop =
   | Open_hole of string  (** The model sent no code for the hole a run stopped at: its question. *)
   | Cancelled  (** Stopped from outside. *)
   | Killed of string  (** The job the session ran in was killed, and why. *)
+  | Crashed of string  (** Something the session ran on raised this; it ended there. *)
 
 (** How a session ended, and how many compile rounds each program took. *)
 type report = { ending : (string, stop) result; rounds : int list }

@@ -213,7 +213,10 @@ let driven job (world : Driver.world) ~on ~cancelled task =
           | `Cancelled | `Going ->
               let+ () = delivered (Logged (Ended (Driver.explained Cancelled))) in
               { Driver.ending = Error Cancelled; rounds = [] })
-      | other -> Lwt.reraise other)
+      | problem ->
+          let reason = Printexc.to_string problem in
+          let+ () = delivered (Logged (Ended (Driver.explained (Crashed reason)))) in
+          { Driver.ending = Error (Crashed reason); rounds = [] })
 
 let solve world ~on ~cancelled task =
   driven (Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept world.Driver.os Job.Quota.unlimited) world ~on ~cancelled task

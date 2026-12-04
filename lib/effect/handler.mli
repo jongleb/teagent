@@ -54,6 +54,13 @@ val judging :
 val asking : (question:string -> string list -> string option Lwt.t) -> 'state t -> 'state t
 val channelled : Value.t Kernel.Channels.t -> 'state t -> 'state t
 
+(** How a supervised server comes back after it fails. *)
+type restart =
+  | Never  (** It stays down, and its calls fail with why. *)
+  | Up_to of int  (** It is started again after each failure, at most this many times. *)
+
+val supervised : name:string -> restart -> (unit -> 'state t) -> 'state t -> 'state t
+
 (** The layers an OS boots around the tools, outermost first. *)
 module Boot : sig
   (** One wrapper around the handler inside it. *)

@@ -81,6 +81,10 @@ let () = Job.kill maker "Stopped by the person"
   job is charged what the reply read and wrote, and the rest goes back. A turn that cannot hold
   its estimate and one token ends the job with `Spent Tokens`. A plain `ask` that does not go
   through the server is not counted.
+- A host's server can be supervised: `Handler.supervised ~name restart start handler` answers
+  the calls `name.*` with the server `start ()` makes, turns its exceptions into failed calls,
+  and starts it again or leaves it down as `restart` says. A session whose world raises ends with
+  `Error (Crashed reason)` and an `ended` event, instead of the exception.
 - Channels are the host's too. `Handler.channelled channels handler` serves the channel calls
   of the session's programs from `channels : Value.t Kernel.Channels.t`, which the host keeps for
   the session. To steer a running session (R-T12), the host grants an end of a channel it opened

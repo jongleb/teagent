@@ -216,6 +216,41 @@ let unserved =
       arguments = [ V_string "the host serves no channels to this program" ];
     }
 
+type restart = Never | Up_to of int
+type 'state supervised = Running of { server : 'state t; restarted : int } | Down of string
+
+let supervised ~name restart start inner =
+  let started restarted =
+    match start () with
+    | server -> Running { server; restarted }
+    | exception problem -> Down (Printexc.to_string problem)
+  in
+  let current = ref (started 0) in
+  {
+    perform =
+      (fun (tool : Value.tool) sources state ->
+        match tool with
+        | Call { name = called; _ } when String.starts_with ~prefix:(name ^ ".") called -> (
+            let failed reason = Lwt.return (Performed (Error (Device.unreachable ~name:called reason), state)) in
+            match !current with
+            | Down reason -> failed ("the " ^ name ^ " server is down: " ^ reason)
+            | Running { server; restarted } ->
+                Lwt.catch
+                  (fun () -> server.perform tool sources state)
+                  (function
+                    | Lwt.Canceled as stop -> Lwt.reraise stop
+                    | problem ->
+                        let reason = Printexc.to_string problem in
+                        current :=
+                          (match restart with
+                          | Up_to most when restarted < most -> started (restarted + 1)
+                          | Up_to _ | Never -> Down reason);
+                        failed ("the " ^ name ^ " server failed: " ^ reason)))
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Enter _ | Leave | Merge _ | Open _ | Duplicate _
+        | Send _ | Receive _ ->
+            inner.perform tool sources state);
+  }
+
 let channelled channels inner =
   {
     perform =

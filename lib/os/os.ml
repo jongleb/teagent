@@ -35,6 +35,7 @@ type t = {
   saved : Lang.Skill.t list;
   rules : (Lang.Skill.t * Lang.t list) list;
   withheld : Tools.withheld list;
+  untrusted : string list;
 }
 
 let granted ?(apis = []) root ~net =
@@ -57,6 +58,7 @@ let granted ?(apis = []) root ~net =
     rules = [];
     home = Granted;
     withheld = [];
+    untrusted = [];
   }
 
 let taught skills os = { os with skills = os.skills @ skills }
@@ -462,6 +464,8 @@ let granting handles os =
               "module Main exposing (main)\n\nimport Agent exposing (Task, succeed)\n\n\nmain : Task Never ()\nmain =\n    succeed ()\n")))
 
 let withholding withheld os = { os with withheld = os.withheld @ withheld }
+let untrusting calls os = { os with untrusted = os.untrusted @ calls }
+let untrusted os = os.untrusted
 
 let keeping names os =
   narrowing
@@ -518,6 +522,9 @@ let within ~parent os =
         (match List.for_all (fun kept -> List.mem kept os.withheld) parent.withheld with
         | true -> None
         | false -> Some "it reaches files the parent's host keeps private");
+        (match List.for_all (fun call -> List.mem call os.untrusted) parent.untrusted with
+        | true -> None
+        | false -> Some "it trusts answers the parent's host does not");
         (match
            List.filter_map
              (fun (name, handle) ->

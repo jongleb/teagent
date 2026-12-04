@@ -17,6 +17,15 @@ and hosted = private { name : string; source : string; calls : (string * Value.c
 (** Whether the person lets an irreversible call go ahead. *)
 type consent = Agrees | Declines
 
+(** What the person is asked before a call. *)
+type question =
+  | Plain of string  (** A host may answer it as the person answered it before. *)
+  | Steered of { question : string; by : string list }
+      (** The call follows text from outside, which may carry instructions; [by] are the calls
+          that brought it. Only the person answers it, every time. *)
+
+val text : question -> string
+
 val all : t list
 val source : t -> string
 val declared : t list -> string -> Value.class_ option

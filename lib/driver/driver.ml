@@ -42,7 +42,7 @@ type report = { ending : (string, stop) result; rounds : int list }
 type world = {
   ask : system:string -> Llm.message list -> (Llm.reply, [ `Llm of Llm.error | `Silent ]) result Lwt.t;
   approve : Tools.change list -> decision Lwt.t;
-  person : string -> Device.consent Lwt.t;
+  person : Device.question -> Device.consent Lwt.t;
   handler : Handler.Overlay.t Handler.t;
   commit : Tools.change list -> (unit, [ `Tools of Tools.error ]) result Lwt.t;
   keep : name:string -> string -> (unit, [ `Tools of Tools.error ]) result Lwt.t;
@@ -133,7 +133,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
   in
   let performed = ref [] in
   let watched =
-    Handler.booted (Os.view world.os).boot ~class_of:(Os.class_of world.os)
+    Handler.booted ~untrusted:(Os.untrusted world.os) (Os.view world.os).boot ~class_of:(Os.class_of world.os)
       ~rules:(fun tool sources -> Os.decided world.os !performed tool sources)
       ~person:world.person
       ~journal:(fun (inner : Handler.Overlay.t Handler.t) ->
@@ -229,15 +229,16 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                     Lwt.map
                       (function Device.Agrees -> Apply | Declines -> Discard)
                       (world.person
-                         ("write files that run outside the sandbox after this session:\n"
-                         ^ String.concat "\n"
-                             (List.filter_map
-                                (fun (change : Tools.change) ->
-                                  Option.map
-                                    (fun runner -> "  " ^ (change.path :> string) ^ ", run by " ^ runner)
-                                    (Tools.runner change))
-                                outside)
-                         ^ "\n\n" ^ diff))
+                         (Plain
+                            ("write files that run outside the sandbox after this session:\n"
+                            ^ String.concat "\n"
+                                (List.filter_map
+                                   (fun (change : Tools.change) ->
+                                     Option.map
+                                       (fun runner -> "  " ^ (change.path :> string) ^ ", run by " ^ runner)
+                                       (Tools.runner change))
+                                   outside)
+                            ^ "\n\n" ^ diff)))
               in
               let+ () = on (Held { diff; decision }) in
               decision)
@@ -281,7 +282,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
           | None ->
               Lwt.map
                 (function Device.Agrees -> Apply | Declines -> Discard)
-                (world.person summary)
+                (world.person (Plain summary))
         in
         let+ () = on (Exposed { summary; decision }) in
         match decision with

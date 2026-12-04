@@ -49,7 +49,7 @@ type world = {
   ask : system:string -> Llm.message list -> (Llm.reply, [ `Llm of Llm.error | `Silent ]) result Lwt.t;
       (** [`Silent] when no reply will come, as when a person runs a program by hand. *)
   approve : Tools.change list -> decision Lwt.t;  (** Shown to the person as a [Staged] diff. *)
-  person : string -> Device.consent Lwt.t;  (** Asked before an irreversible call. *)
+  person : Device.question -> Device.consent Lwt.t;  (** Asked before an irreversible call. *)
   handler : Handler.Overlay.t Handler.t;  (** The tools; the OS boots its layers around them. *)
   commit : Tools.change list -> (unit, [ `Tools of Tools.error ]) result Lwt.t;
   keep : name:string -> string -> (unit, [ `Tools of Tools.error ]) result Lwt.t;

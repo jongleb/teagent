@@ -103,10 +103,11 @@ end
 val ceiled : Ceiling.grant list -> class_of:(Value.tool -> Value.class_) -> 'state t -> 'state t
 
 val booted :
+  ?untrusted:string list ->
   Boot.t ->
   class_of:(Value.tool -> Value.class_) ->
   rules:(Value.tool -> Value.source list -> verdict) ->
-  person:(string -> Device.consent Lwt.t) ->
+  person:(Device.question -> Device.consent Lwt.t) ->
   journal:('state t -> 'state t) ->
   'state t ->
   'state t

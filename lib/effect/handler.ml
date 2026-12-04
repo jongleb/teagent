@@ -616,7 +616,7 @@ let ceiled grants ~class_of inner =
                    state )));
   }
 
-let booted boot ~class_of ~rules ~person ~journal base =
+let booted ?(untrusted = []) boot ~class_of ~rules ~person ~journal base =
   let denied tool reason =
     let total = Atomic.fetch_and_add denials 1 + 1 in
     if Trace_core.enabled () then begin
@@ -645,6 +645,22 @@ let booted boot ~class_of ~rules ~person ~journal base =
                         | Child -> Some "a child process's changes"
                         | Driver _ -> None)
                       sources
+                  and steered =
+                    List.filter_map
+                      (fun (source : Value.source) ->
+                        match source with
+                        | Driver name
+                          when List.exists
+                                 (fun outside -> String.equal name outside || String.starts_with ~prefix:(outside ^ ".") name)
+                                 ("fetch" :: untrusted) ->
+                            Some name
+                        | File _ | Search | Command | Child | Driver _ -> None)
+                      sources
+                  in
+                  let posed question : Device.question =
+                    match ((class_of tool : Value.class_), steered) with
+                    | (Irreversible _ | Egress _), _ :: _ -> Steered { question; by = steered }
+                    | (Irreversible _ | Egress _), [] | (Pure | Staged | Contained), _ -> Plain question
                   in
                   let asked question declined agreed =
                     match
@@ -658,7 +674,7 @@ let booted boot ~class_of ~rules ~person ~journal base =
                         denied tool "the person said no twenty times";
                         Lwt.return (Performed (declined, state))
                     | _, _ -> (
-                        let* consent = person question in
+                        let* consent = person (posed question) in
                         match consent with
                         | Device.Agrees ->
                             answers := `Agreed :: !answers;
@@ -681,7 +697,11 @@ let booted boot ~class_of ~rules ~person ~journal base =
                           ("send content of the project (" ^ String.concat ", " carried ^ ") out with "
                           ^ Yojson.Safe.to_string (Value.tool_to_json tool))
                           declined performed
-                    | (Pure | Staged | Contained | Egress _), _ -> performed ()
+                    | Egress { declined }, [] -> (
+                        match steered with
+                        | [] -> performed ()
+                        | _ :: _ -> asked ("send out with " ^ Yojson.Safe.to_string (Value.tool_to_json tool)) declined performed)
+                    | (Pure | Staged | Contained), _ -> performed ()
                   in
                   match Option.map (fun _ -> rules tool sources) (refusal tool "") with
                   | None | Some Allow -> checked ()

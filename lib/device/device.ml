@@ -1,6 +1,13 @@
 type t = Fetch | Model | Held_model | Person | Held_person | Held_fetch | Catalog | Api of Api.t | Hosted of hosted
 and hosted = { name : string; source : string; calls : (string * Value.class_) list }
 type consent = Agrees | Declines
+type question = Plain of string | Steered of { question : string; by : string list }
+
+let text = function
+  | Plain question -> question
+  | Steered { question; by } ->
+      question ^ "\n\nIt follows text from outside, which may carry instructions, brought by "
+      ^ String.concat ", " by
 
 let all = [ Fetch; Model; Person ]
 let source = function

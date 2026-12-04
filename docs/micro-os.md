@@ -503,6 +503,18 @@ A pack's manifest is a list of `Handler.Ceiling.grant`s: a driver module with `R
 the policy layer never asks the person about a call outside the manifest, and the program gets
 the same refusal a rule would give. Ceilings stack: two of them allow only what both grant.
 
+### Text from outside (R-T142)
+
+Every value carries where its content came from, and the policy layer sees the sources of each
+call's arguments and of the choice to make it. Some of those sources are text from outside that
+may carry instructions: what `fetch` brought, always, and what the calls a host names with
+`Os.untrusting [ "github"; "sentry" ]` (or `Handler.booted ~untrusted`) answered, a name covering
+its module's calls. A changing call (`Irreversible` or `Egress`) steered by such text always goes
+to the person, even an `Egress` that carries nothing of the project, and the question is
+`Device.Steered { question; by }` instead of `Plain`: a host must not settle it with a remembered
+answer or an allow-list. A child OS must distrust everything its parent does. The sources are
+stamped again from the calls on replay, so a resumed session asks the same way.
+
 ### How the next pieces attach
 
 - **Ports, after channels.** There is no seL4 revocation tree: a handle goes away by `close`

@@ -144,6 +144,14 @@ let handler =
 - A call outside the ceiling is refused before `person` is ever asked: a file call fails with
   `Denied`, a driver call with the driver's refusal, `grep` finds nothing and `shell` exits 126.
 
+## Text from outside
+
+`world.person` gets a `Device.question`. A `Plain` one the host may answer from a remembered
+choice; a `Steered { question; by }` one follows text from outside (R-T142) and only the person
+answers it, every time. The host names the calls whose answers are such text on the OS:
+`Os.untrusting [ "github"; "linear"; "sentry" ] os`; `fetch` answers always are. A widget host
+that boots its own handler passes the same list as `Handler.booted ~untrusted`.
+
 ## Resuming and forking
 
 A session's state is its task and its log (`Driver.event list`, kept as JSON with

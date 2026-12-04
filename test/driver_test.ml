@@ -777,7 +777,7 @@ let () =
                  approve = (fun _ -> Lwt.return Driver.Apply);
                  person =
                    (fun question ->
-                     asked := question :: !asked;
+                     asked := Device.text question :: !asked;
                      Lwt.return person);
                  handler = Handler.staged (Tools.at workspace) Handler.Open;
                  commit = Tools.commit (Tools.at workspace);
@@ -822,7 +822,7 @@ let () =
                  approve = (fun _ -> Lwt.return Driver.Apply);
                  person =
                    (fun question ->
-                     asked := question :: !asked;
+                     asked := Device.text question :: !asked;
                      Lwt.return Device.Declines);
                  handler = Handler.staged (Tools.at workspace) Handler.Open;
                  commit = Tools.commit (Tools.at workspace);
@@ -987,7 +987,7 @@ readsSecrets call =\n\
                approve = (fun _ -> Lwt.return Driver.Apply);
                person =
                  (fun question ->
-                   asked := question :: !asked;
+                   asked := Device.text question :: !asked;
                    Lwt.return Device.Declines);
                handler = Handler.staged (Tools.at workspace) Handler.Open;
                commit = Tools.commit (Tools.at workspace);
@@ -1172,7 +1172,7 @@ readsSecrets call =\n\
                      person =
                        (fun question ->
                          Lwt.return
-                           (match String.starts_with ~prefix:"read the project" question with
+                           (match String.starts_with ~prefix:"read the project" (Device.text question) with
                            | true -> Device.Agrees
                            | false -> Device.Declines));
                      handler = Handler.staged (Tools.at workspace) Handler.Open;

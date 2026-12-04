@@ -17,7 +17,7 @@ type t = {
   carried : int ref;  (** Bytes the calls of this connection returned, written as Elm. *)
   client : client ref;
   asking : (int, Device.consent Lwt.u) Hashtbl.t;  (** Questions sent to the client, by request id. *)
-  person : string -> Device.consent Lwt.t;
+  person : Device.question -> Device.consent Lwt.t;
 }
 
 let start os tools ~send ~on =
@@ -46,7 +46,7 @@ let start os tools ~send ~on =
                     [
                       ( "message",
                         `String
-                          ("teagent asks you, not the agent. Allow it to " ^ question
+                          ("teagent asks you, not the agent. Allow it to " ^ Device.text question
                           ^ "?\n\nAccept lets it go ahead; decline or cancel stops it.") );
                       ("requestedSchema", `Assoc [ ("type", `String "object"); ("properties", `Assoc []) ]);
                     ] );
@@ -57,7 +57,7 @@ let start os tools ~send ~on =
   {
     workspace = Os.workspace os;
     handler =
-      Handler.booted (Os.view os).boot ~class_of:(Os.class_of os)
+      Handler.booted ~untrusted:(Os.untrusted os) (Os.view os).boot ~class_of:(Os.class_of os)
         ~rules:(fun tool sources -> Os.decided os !performed tool sources)
         ~person
         ~journal:(fun (inner : Handler.Overlay.t Handler.t) ->
@@ -254,15 +254,16 @@ let handled program json =
             let diff = Handler.Overlay.diff outside in
             let* consent =
               program.person
-                ("write files that run outside the sandbox after this session ("
-                ^ String.concat ", "
-                    (List.filter_map
-                       (fun (change : Tools.change) ->
-                         Option.map
-                           (fun runner -> (change.path :> string) ^ ", run by " ^ runner)
-                           (Tools.runner change))
-                       outside)
-                ^ "):\n\n" ^ diff)
+                (Plain
+                   ("write files that run outside the sandbox after this session ("
+                   ^ String.concat ", "
+                       (List.filter_map
+                          (fun (change : Tools.change) ->
+                            Option.map
+                              (fun runner -> (change.path :> string) ^ ", run by " ^ runner)
+                              (Tools.runner change))
+                          outside)
+                   ^ "):\n\n" ^ diff))
             in
             let decision = match consent with Device.Agrees -> Driver.Apply | Declines -> Discard in
             let+ () = program.on (Held { diff; decision }) in
@@ -318,7 +319,7 @@ let handled program json =
               "read the project (%s), take in text from outside (%s) and send data out (%s)"
               (String.concat ", " reads) (String.concat ", " inward) (String.concat ", " outward)
           in
-          let* consent = program.person summary in
+          let* consent = program.person (Plain summary) in
           let decision = match consent with Device.Agrees -> Driver.Apply | Declines -> Discard in
           let* () = program.on (Exposed { summary; decision }) in
           match decision with

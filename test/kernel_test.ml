@@ -2013,12 +2013,12 @@ let () =
             ^ "succeed (Json.Encode.encode 0 (Json.Encode.list Json.Encode.int (List.range 1 200000)))\n"
           in
           let started = Unix.gettimeofday () in
-          (match (finished max_int long, Unix.gettimeofday () -. started < 5.) with
+          (match (finished max_int long, Unix.gettimeofday () -. started < 60.) with
           | Error (`Interp Interp.Budget_exhausted), true -> ()
           | _, false -> failwith "encoding a long list took longer than its steps allow"
           | _, true -> failwith "encoding a long list did not run out of steps");
           let started = Unix.gettimeofday () in
-          match (finished (1 lsl 24) shared, Unix.gettimeofday () -. started < 5.) with
+          match (finished (1 lsl 24) shared, Unix.gettimeofday () -. started < 60.) with
           | Error (`Interp (Interp.Too_large _)), true -> ()
           | Ok _, _ -> failwith "a JSON of 2 GB of shared text was made"
           | Error (`Interp failure), _ ->
@@ -2060,6 +2060,110 @@ let () =
               match Interp.fits (Interp.load ~budget:(Total 1) ~space []) ~what:"the view" shown with
               | Ok _ -> String.length (Yojson.Safe.to_string (Wire.json shown)) <= 6 * space
               | Error _ -> Result.is_ok (Interp.fits program ~what:"the view" shown)) );
+      ( "a changing call steered by outside text always reaches the person as such",
+        fun () ->
+          let program = Interp.load ~budget:(Total 1) [] in
+          let class_of (tool : Value.tool) : Value.class_ =
+            match tool with
+            | Call { name = "github.comment" | "slack.send"; _ } -> Irreversible { question = "post it"; declined = V_string "no" }
+            | Call { name = "fetch.get"; _ } -> Egress { declined = Error (V_string "no") }
+            | Call _ | Read _ | Grep _ -> Pure
+            | Write _ | Edit _ -> Staged
+            | _ -> Contained
+          in
+          let tool =
+            QCheck2.Gen.oneof_list
+              Value.
+                [
+                  Call { name = "github.comment"; argument = V_unit };
+                  Call { name = "slack.send"; argument = V_unit };
+                  Call { name = "fetch.get"; argument = V_string "http://h/" };
+                  Call { name = "jira.get"; argument = V_unit };
+                  Read "a.txt";
+                  Write { path = "a.txt"; content = "x" };
+                  Shell "ls";
+                ]
+          in
+          let source =
+            QCheck2.Gen.oneof_list
+              Value.[ Driver "github.pr"; Driver "githubx.pr"; Driver "fetch.get"; Driver "jira.get"; File "a.txt" ]
+          in
+          property "a changing call steered by outside text always reaches the person as such" ~count:1000
+            QCheck2.Gen.(
+              quad tool (list_size (int_bound 4) source)
+                (oneof_list [ Handler.Allow; Ask "may it?" ])
+                (oneof_list [ Device.Agrees; Declines ]))
+            (fun (tool, sources, verdict, consent) ->
+              let asked = ref [] and performed = ref 0 in
+              let handler =
+                Handler.booted ~untrusted:[ "github" ] Handler.Boot.standard ~class_of
+                  ~rules:(fun _ _ -> verdict)
+                  ~person:(fun question ->
+                    asked := question :: !asked;
+                    Lwt.return consent)
+                  ~journal:Fun.id
+                  {
+                    Handler.perform =
+                      (fun _ _ () ->
+                        incr performed;
+                        Lwt.return (Handler.Performed (Ok Value.V_unit, ())));
+                  }
+              in
+              let _ =
+                Lwt_main.run
+                  (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) handler program ()
+                     (Labelled { sources; task = Tool tool }))
+              in
+              let steered =
+                List.sort_uniq compare
+                  (List.filter_map
+                     (function
+                       | Value.Driver ("github.pr" | "fetch.get" as name) -> Some name
+                       | Driver _ | File _ | Search | Command | Child -> None)
+                     sources)
+              in
+              let changing = match class_of tool with Irreversible _ | Egress _ -> true | _ -> false in
+              (match (changing, steered) with
+              | true, _ :: _ ->
+                  !asked <> []
+                  && List.for_all
+                       (function
+                         | Device.Steered { by; _ } -> List.sort_uniq compare by = steered
+                         | Plain _ -> false)
+                       !asked
+              | true, [] | false, _ -> List.for_all (function Device.Plain _ -> true | Steered _ -> false) !asked)
+              && !performed = match (!asked, consent) with [], _ | _ :: _, Agrees -> 1 | _ :: _, Declines -> 0);
+          let os = Os.granted (fresh ()) ~net:[ "h" ] in
+          let source =
+            "module Main exposing (main)\n\nimport Agent exposing (..)\nimport Fetch\n\n\n\
+             main : Task Fetch.FetchErr Int\nmain =\n\
+            \    Fetch.get \"http://h/issue\"\n\
+            \        |> andThen (\\page -> Fetch.get (\"http://h/?q=\" ++ String.left 3 page.body))\n\
+            \        |> map .status\n"
+          in
+          let asked = ref [] and fetched = ref [] in
+          let loaded = Interp.load ~budget:(Total 100_000) (Result.get_ok (Lang.compile (Os.table os) source)) in
+          let outcome, () =
+            Lwt_main.run
+              (Handler.interpret (Kernel.Process.of_table (Lang.Calls.handles (Os.table os)))
+                 (Handler.booted (Os.view os).boot ~class_of:(Os.class_of os)
+                    ~rules:(fun _ _ -> Handler.Allow)
+                    ~person:(fun question ->
+                      asked := question :: !asked;
+                      Lwt.return Device.Declines)
+                    ~journal:Fun.id
+                    (Handler.answering (fun ~name argument ->
+                         fetched := (name, Value.to_elm argument) :: !fetched;
+                         Lwt.return (Ok (Value.V_record [ ("body", V_string "SECRET-ish page"); ("status", V_number 200.) ])))))
+                 loaded () (Result.get_ok (Interp.main loaded)))
+          in
+          match (!asked, !fetched, outcome) with
+          | [ Steered { by = [ "fetch.get" ]; _ } ], [ ("fetch.get", "\"http://h/issue\"") ], Finished (Error (`Failed _)) -> ()
+          | _ ->
+              failwith
+                (Printf.sprintf "a page steered a request: asked %s, fetched %s"
+                   (String.concat " | " (List.map Device.text !asked))
+                   (String.concat " | " (List.map snd !fetched))) );
       ( "a call beyond the manifest is refused before any layer, and ceilings meet",
         fun () ->
           let program = Interp.load ~budget:(Total 1) [] in

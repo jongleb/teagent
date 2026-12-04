@@ -259,7 +259,12 @@ module Calls = struct
           in
           ( name,
             Printf.sprintf "%s : Handle %s %s\n%s =\n    Handle %d %s\n" name
-              (match handle.reaches with Project | Under _ -> "Fs" | Shell -> "Shell" | Server _ -> "Server")
+              (match handle.reaches with
+              | Project | Under _ -> "Fs"
+              | Shell -> "Shell"
+              | Server _ -> "Server"
+              | End { channel = Hosted { protocol; _ }; _ } -> "(End (" ^ protocol ^ "))"
+              | End { channel = Made _; _ } -> "(End Never)")
               (rights " : ") name
               (index + 1)
               (rights " = ") ))
@@ -278,7 +283,7 @@ module Calls = struct
           String.concat ""
             [
               header;
-              "\n    , Handle, Fs, Shell, Server, Read, Write, Exec, Call\n    , readIn\n    , writeIn\n    , editIn\n    , grepIn\n    , shellIn\n    , duplicate";
+              "\n    , Handle, Fs, Shell, Server, End, Read, Write, Exec, Call, Send, Receive\n    , readIn\n    , writeIn\n    , editIn\n    , grepIn\n    , shellIn\n    , duplicate\n    , channel\n    , send\n    , receive";
               String.concat "" (List.map (fun (name, _) -> "\n    , " ^ name) granted);
               body;
               "\n\n";
@@ -745,11 +750,12 @@ let calls modules =
                  (function
                    | `Kernel
                        ((Data.Kernel.Agent_read | Agent_write | Agent_edit | Agent_grep
-                        | Agent_shell | Agent_hole | Agent_enter | Agent_leave | Agent_merge) as
+                        | Agent_shell | Agent_hole | Agent_enter | Agent_leave | Agent_merge | Agent_receive) as
                         kernel) ->
                        Some (Kernel kernel)
                    | `Kernel
-                       ( Data.Kernel.Agent_call | Agent_through | Task_succeed | Task_fail | Task_and_then
+                       ( Data.Kernel.Agent_call | Agent_through | Agent_channel | Agent_duplicate | Agent_send
+                       | Task_succeed | Task_fail | Task_and_then
                        | Task_map | Task_map_err | Task_on_error | Task_batch )
                    | `Named _ ->
                        None)

@@ -11,5 +11,10 @@ project or outside it, or the shell, and its type shows what it may do there.
 - A `Handle Server` value such as `model` reaches the model: `Model.judge model question answers`
   takes it first.
 - A call needs the right in the handle's type (`writeIn` needs `write`), or it does not compile.
-- `duplicate (\r -> { read = r.read }) layer` is a copy with fewer rights, for code that should
-  not write.
+- `duplicate (\r -> { read = r.read }) layer` is a task that gives a copy with fewer rights, for
+  code that should not write: `duplicate (\r -> { read = r.read }) layer |> andThen (\reader -> ...)`.
+- A `Handle (End p)` value is one end of a channel whose messages have the type `p`. `send end
+  message` sends through it and `receive end` waits for the next message that reaches it. An end
+  the OS grants, such as `steer : Handle (End String) { receive : Receive }`, talks to the host:
+  `receive steer` waits for what the person or the IDE sends. `channel` opens a channel of the
+  program's own and gives both ends: `channel |> andThen (\( mine, theirs ) -> ...)`.

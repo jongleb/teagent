@@ -193,7 +193,7 @@ let () =
            ( Run.compiled (Os.table os) (program "()" "writeIn project \"a.txt\" \"x\""),
              Run.compiled (Os.table os) (program "String" "read \"a.txt\""),
              Run.compiled (Os.table os)
-               (program "()" "writeIn (duplicate (\\r -> { read = r.read }) layer) \"w.elm\" \"x\"") )
+               (program "()" "duplicate (\\r -> { read = r.read }) layer |> andThen (\\l -> writeIn l \"w.elm\" \"x\")") )
          with
          | Error missing, Error _, Error dropped when holds "write" missing && holds "write" dropped -> None
          | _ -> Some "handles: a missing right, an ambient call of a sealed OS or a dropped right compiled");
@@ -400,17 +400,18 @@ let () =
              \    in\n\
              \    succeed ()"
          in
+         let process = Kernel.Process.of_table (Lang.Calls.handles (Os.table os)) in
+         let interpreted task =
+           fst (Lwt_main.run (Handler.interpret process counting (Interp.load ~budget:(Total 1000) []) () task))
+         in
+         let tokens = Value.V_record (List.map (fun name -> (String.lowercase_ascii name, Value.V_constr { constructor = { module_name = "Agent"; name }; arguments = [] })) [ "Read"; "Write" ]) in
          match
            ( Run.compiled (Os.table os) forged,
-             fst
-               (Lwt_main.run
-                  (Handler.interpret (Lang.Calls.handles (Os.table os)) counting
-                     (Interp.load ~budget:(Total 1000) [])
-                     ()
-                     (Held { handle = 2; presented = [ Read; Write ]; tool = Write { path = "a.txt"; content = "x" } }))) )
+             interpreted (Held { handle = 1; presented = [ Read; Write ]; asked = Duplicating { kept = [ Read; Write ]; record = tokens } }),
+             interpreted (Held { handle = 4; presented = [ Read; Write ]; asked = Acting (Write { path = "a.txt"; content = "x" }) }) )
          with
-         | Ok _, Finished result when denied result && !effects = [] -> None
-         | _ -> Some "known issue: the forged project handle no longer compiles, or its write is not refused at run time");
+         | Ok _, Finished (Ok _), Finished result when denied result && List.length !effects = 1 -> None
+         | _ -> Some "known issue: a copy of project made with a stolen write token got write");
         (let tokens amount = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:amount ~seconds:60 ~shells:5) in
          let fresh_job amount = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) (tokens amount) in
          let limits = ref [] in
@@ -475,7 +476,7 @@ let () =
          match
            ( judged (judging "Model.judge model \"Which?\" [ \"left\", \"right\" ]"),
              Run.compiled (Os.table sealed) (judging "Model.judge \"Which?\" [ \"left\" ]"),
-             Run.compiled (Os.table sealed) (judging "Model.judge (duplicate (\\_ -> {}) model) \"Which?\" [ \"left\" ]"),
+             Run.compiled (Os.table sealed) (judging "duplicate (\\_ -> {}) model |> andThen (\\m -> Model.judge m \"Which?\" [ \"left\" ])"),
              Run.compiled (Os.table (Os.granted root ~net:[])) (judging "Model.judge \"Which?\" [ \"left\" ]") )
          with
          | Ok (Ok (Finished (Ok (V_string "right")), _)), Error _, Error dropped, Ok _
@@ -551,28 +552,108 @@ let () =
                 | _ -> Some "abi: the session logged under ABI 5 no longer replays exactly")
             | _ -> Some "abi: the session logged under ABI 5 names another ABI or image; bump Os.abi or log it again")
         | [] -> Some "abi: the ABI 5 session is empty");
+        (match In_channel.with_open_text "sessions/abi6.jsonl" In_channel.input_lines with
+        | header :: lines -> (
+            let os =
+              Result.get_ok
+                (Result.map (Os.only [ Os.Run ])
+                   (Os.granting
+                      [ ("steer", handle (End { channel = Hosted { name = "steer"; protocol = "String" }; side = Second }) [ Send; Receive ]) ]
+                      (Os.granted (fresh ()) ~net:[])))
+            in
+            match
+              ( Yojson.Safe.from_string header,
+                List.map (fun line -> Driver.event_of_json (Yojson.Safe.from_string line)) lines )
+            with
+            | `Assoc [ ("task", `String _); ("directory", _); ("abi", `Int abi); ("image", `String image) ], decoded
+              when Result.is_ok (Os.replays ~abi ~image os) -> (
+                let recorded = List.filter_map Result.to_option decoded in
+                match within (unlimited os) (Driver.replayed os recorded) with
+                | { ending = Ok "Done: tidy."; _ }, events
+                  when List.length recorded = List.length decoded && logged events = recorded ->
+                    None
+                | _ -> Some "abi: the session logged under ABI 6 no longer replays exactly")
+            | _ -> Some "abi: the session logged under ABI 6 names another ABI or image; bump Os.abi or log it again")
+        | [] -> Some "abi: the ABI 6 session is empty");
       ]
   in
   let checks =
     [
-      ( "duplicate and derived only narrow",
+      ( "duplicate never widens rights",
         fun () ->
-          property "duplicate and derived only narrow"
-            QCheck2.Gen.(triple any_handle (list_size (int_bound 4) rights) any_handle)
+          let every = Kernel.Right.[ Read; Write; Exec; Call; Send; Receive ] in
+          let any_right = QCheck2.Gen.oneof_list every in
+          let some_rights = QCheck2.Gen.(list_size (int_bound 6) any_right) in
+          let reaches =
+            QCheck2.Gen.oneof_list
+              Kernel.Object.
+                [
+                  Project;
+                  Under (path "layers/x");
+                  Shell;
+                  Server "model";
+                  End { channel = Hosted { name = "steer"; protocol = "String" }; side = First };
+                ]
+          in
+          property "duplicate never widens rights"
+            QCheck2.Gen.(
+              triple (map2 handle reaches some_rights)
+                (list_size (int_range 1 6) (triple (int_bound 3) some_rights some_rights))
+                any_handle)
             (fun (original, cuts, other) ->
-              let subset (small : Kernel.Handle.t) (large : Kernel.Handle.t) =
-                List.for_all (fun right -> List.mem right large.rights) small.rights
+              let process = Kernel.Process.of_table (Kernel.Table.of_named ~bound:[] [ ("h", original) ]) in
+              let logged = ref [] in
+              let counting =
+                {
+                  Handler.perform =
+                    (fun tool _ () ->
+                      logged := tool :: !logged;
+                      Lwt.return (Handler.Performed (Ok Value.V_unit, ())));
+                }
               in
-              let narrowed =
+              let tokens rights =
+                Value.V_record
+                  (List.map
+                     (fun right ->
+                       ( Kernel.Right.name right,
+                         Value.V_constr
+                           {
+                             constructor = { module_name = "Agent"; name = String.capitalize_ascii (Kernel.Right.name right) };
+                             arguments = [];
+                           } ))
+                     (List.sort_uniq compare rights))
+              in
+              let made =
                 List.fold_left
-                  (fun (ok, current) kept ->
-                    let next = Kernel.Handle.duplicate kept current in
-                    (ok && subset next current && List.for_all (fun right -> List.mem right kept) next.rights, next))
-                  (true, original) cuts
+                  (fun made (pick, presented, kept) ->
+                    let number = List.nth made (pick mod List.length made) in
+                    match
+                      fst
+                        (Lwt_main.run
+                           (Handler.interpret process counting (Interp.load ~budget:(Total 1000) []) ()
+                              (Held { handle = number; presented; asked = Duplicating { kept; record = tokens kept } })))
+                    with
+                    | Finished (Ok (V_constr { arguments = [ V_number copy; _ ]; _ })) -> made @ [ Float.to_int copy ]
+                    | _ -> made)
+                  [ 1 ] cuts
               in
-              fst narrowed && subset (snd narrowed) original
+              let holds number right =
+                Result.is_ok (Kernel.Process.reached process ~number ~presented:every right)
+              in
+              List.length made = List.length cuts + 1
+              && List.for_all
+                   (fun number -> List.for_all (fun right -> (not (holds number right)) || List.mem right original.rights) every)
+                   made
+              && List.for_all
+                   (function
+                     | Value.Duplicate { handle; rights; copy } ->
+                         List.for_all (fun right -> holds handle right) rights
+                         && List.for_all (fun right -> holds copy right = List.mem right rights) every
+                     | _ -> false)
+                   !logged
               && Result.fold ~error:(fun _ -> true)
-                   ~ok:(fun (derived : Kernel.Handle.t) -> subset derived original)
+                   ~ok:(fun (derived : Kernel.Handle.t) ->
+                     List.for_all (fun right -> List.mem right original.rights) derived.rights)
                    (Kernel.Handle.derived ~from:original other)) );
       ( "a call without the right is refused before any effect",
         fun () ->
@@ -603,10 +684,10 @@ let () =
               in
               let outcome, () =
                 Lwt_main.run
-                  (Handler.interpret table counting
+                  (Handler.interpret (Kernel.Process.of_table table) counting
                      (Interp.load ~budget:(Total 1000) [])
                      ()
-                     (Held { handle = number; presented; tool }))
+                     (Held { handle = number; presented; asked = Acting tool }))
               in
               let allowed =
                 Option.fold ~none:false
@@ -661,8 +742,8 @@ let () =
                 match
                   fst
                     (Lwt_main.run
-                       (Handler.interpret table staged program overlay
-                          (Held { handle = number; presented = [ Read; Write ]; tool })))
+                       (Handler.interpret (Kernel.Process.of_table table) staged program overlay
+                          (Held { handle = number; presented = [ Read; Write ]; asked = Acting tool })))
                 with
                 | Finished result -> denied result
                 | Stopped _ | Reached _ -> false
@@ -723,9 +804,9 @@ let () =
               in
               let outcome, overlay =
                 Lwt_main.run
-                  (Handler.interpret table staged program Handler.Overlay.empty
+                  (Handler.interpret (Kernel.Process.of_table table) staged program Handler.Overlay.empty
                      (match how with
-                     | `Held -> Held { handle = 1; presented = [ Read; Write ]; tool }
+                     | `Held -> Held { handle = 1; presented = [ Read; Write ]; asked = Acting tool }
                      | `Ambient -> Tool tool))
               in
               let shown =
@@ -767,8 +848,8 @@ let () =
               let write : Value.tool = Write { path = written; content = "x" } in
               let task : Value.task =
                 match how with
-                | `Project -> Held { handle = 2; presented; tool = write }
-                | `Layer -> Held { handle = 1; presented; tool = write }
+                | `Project -> Held { handle = 2; presented; asked = Acting write }
+                | `Layer -> Held { handle = 1; presented; asked = Acting write }
                 | `Ambient -> Tool write
                 | `Merged -> Tool (Merge [ { file = written; base = None; content = Some "x" } ])
               in
@@ -782,7 +863,7 @@ let () =
               in
               match
                 ( allowed,
-                  fst (Lwt_main.run (Handler.interpret table counting (Interp.load ~budget:(Total 1000) []) () task)),
+                  fst (Lwt_main.run (Handler.interpret (Kernel.Process.of_table table) counting (Interp.load ~budget:(Total 1000) []) () task)),
                   !effects )
               with
               | true, Finished (Ok _), [ _ ] -> true
@@ -996,8 +1077,201 @@ let () =
     let os = Result.get_ok (handed (fresh ())) in
     logged (snd (within (unlimited os) (world os)))
   in
+  let steer side = Kernel.Object.End { channel = Hosted { name = "steer"; protocol = "String" }; side } in
+  let steered () =
+    Result.get_ok (Os.granting [ ("steer", handle (steer Second) [ Send; Receive ]) ] (Os.granted (fresh ()) ~net:[]))
+  in
+  let talking os source handler =
+    let replies = ref [ "Running.\n\n```elm\n" ^ source ^ "```\n"; "Done." ] in
+    {
+      Driver.ask =
+        (fun ~system:_ _ ->
+          match !replies with
+          | text :: rest ->
+              replies := rest;
+              Lwt.return (Ok { Llm.text; usage })
+          | [] -> Lwt.return (Error (`Llm (Llm.Transport "no more replies"))));
+      approve = (fun _ -> Lwt.return Driver.Apply);
+      person = (fun _ -> Lwt.return Device.Declines);
+      handler;
+      commit = (fun _ -> Lwt.return (Ok ()));
+      keep = (fun ~name:_ _ -> Lwt.return (Ok ()));
+      os;
+      recorded = [];
+    }
+  in
   let more =
     [
+      ( "a replay numbers the channels the same",
+        fun () ->
+          property "a replay numbers the channels the same" ~count:60
+            QCheck2.Gen.(list_size (int_range 1 8) (int_bound 2))
+            (fun steps ->
+              let rec built index pair = function
+                | [] -> "succeed ()"
+                | 0 :: rest ->
+                    Printf.sprintf "channel |> andThen (\\( a%d, b%d ) -> %s)" index index (built (index + 1) (Some index) rest)
+                | 1 :: rest ->
+                    Printf.sprintf "duplicate (\\r -> { receive = r.receive }) %s |> andThen (\\c%d -> %s)"
+                      (Option.fold ~none:"steer" ~some:(Printf.sprintf "b%d") pair)
+                      index (built (index + 1) pair rest)
+                | step :: rest -> (
+                    match pair with
+                    | None -> built index pair (0 :: step :: rest)
+                    | Some at ->
+                        Printf.sprintf "send a%d \"m%d\" |> andThen (\\_ -> receive b%d) |> andThen (\\got%d -> %s)" at index at
+                          index (built (index + 1) pair rest))
+              in
+              let os = steered () in
+              let source = program "()" (built 0 None steps) in
+              let report, events =
+                within (unlimited os)
+                  (talking os source (Handler.channelled (Kernel.Channels.make ()) (Handler.staged (Os.workspace os) Handler.Open)))
+              in
+              let recorded = logged events in
+              let numbers =
+                List.concat_map
+                  (fun (event : Driver.event) ->
+                    match event with
+                    | Performed { tool = Open number; result = Ok _; _ } -> [ number; number + 1 ]
+                    | Performed { tool = Duplicate { copy; _ }; result = Ok _; _ } -> [ copy ]
+                    | _ -> [])
+                  recorded
+              in
+              let again, replayed = within (unlimited os) (Driver.replayed os recorded) in
+              report.ending = Ok "Done." && again.ending = report.ending && logged replayed = recorded
+              && numbers = List.init (List.length numbers) (fun index -> index + 2)
+              && List.length numbers > 0));
+      ( "a kill always settles a blocked receive in the journal",
+        fun () ->
+          property "a kill always settles a blocked receive in the journal" ~count:60
+            QCheck2.Gen.(pair (int_bound 2) (int_bound 3))
+            (fun (depth, queued) ->
+              let os = steered () in
+              let channels = Kernel.Channels.make () in
+              List.iter (fun _ -> Kernel.Channels.sent channels { channel = Hosted { name = "steer"; protocol = "String" }; side = First } (Value.V_string "go")) (List.init queued Fun.id);
+              let job = unlimited os in
+              let received = ref 0 in
+              let channelled = Handler.channelled channels (Handler.staged (Os.workspace os) Handler.Open) in
+              let handler =
+                {
+                  Handler.perform =
+                    (fun tool sources state ->
+                      (match tool with
+                      | Receive _ ->
+                          incr received;
+                          if !received = queued + 1 then
+                            Lwt.async (fun () ->
+                                let+ () = Lwt.pause () in
+                                Job.kill job "Stop")
+                      | _ -> ());
+                      channelled.perform tool sources state);
+                }
+              in
+              let receives =
+                String.concat " |> andThen (\\_ -> " (List.init (queued + 1) (fun _ -> "receive steer"))
+                ^ String.make queued ')'
+              in
+              let body =
+                List.fold_left
+                  (fun inner _ -> "spawn [] (" ^ inner ^ ") |> andThen (\\_ -> succeed ())")
+                  (receives ^ " |> andThen (\\_ -> succeed ())")
+                  (List.init depth Fun.id)
+              in
+              let report, events = within job (talking os (program "()" body) handler) in
+              let recorded = logged events in
+              let again, _ = within (unlimited os) (Driver.replayed os recorded) in
+              report.ending = Error (Killed "Stop")
+              && settled report events
+              && List.length
+                   (List.filter
+                      (fun (event : Driver.event) -> match event with Performed { tool = Receive _; _ } -> true | _ -> false)
+                      recorded)
+                 = queued
+              && List.length
+                   (List.filter (fun (event : Driver.event) -> match event with Killed _ -> true | _ -> false) recorded)
+                 = depth + 1
+              && again.ending = report.ending) );
+      ( "a message that does not fit the protocol does not typecheck",
+        fun () ->
+          let kinds =
+            [
+              ("String", "\"hi\"");
+              ("Int", "3");
+              ("List String", "[ \"a\" ]");
+              ("Maybe Int", "Just 1");
+              ("{ goal : String, steps : Int }", "{ goal = \"g\", steps = 2 }");
+            ]
+          in
+          let root = fresh () in
+          property "a message that does not fit the protocol does not typecheck" ~count:100
+            QCheck2.Gen.(triple (int_bound 4) (int_bound 4) bool)
+            (fun (protocol, sent, hosted) ->
+              let typed, _ = List.nth kinds protocol and _, message = List.nth kinds sent in
+              let os =
+                Result.get_ok
+                  (Os.granting
+                     [
+                       ( "steer",
+                         handle (End { channel = Hosted { name = "steer"; protocol = typed }; side = Second }) [ Send ] );
+                     ]
+                     (Os.granted root ~net:[]))
+              in
+              let source =
+                match hosted with
+                | true -> program "()" ("send steer (" ^ message ^ ")")
+                | false ->
+                    program ("(" ^ typed ^ ")")
+                      ("channel |> andThen (\\( a, b ) -> send a (" ^ message ^ ") |> andThen (\\_ -> receive b))")
+              in
+              match (Run.compiled (Os.table os) source, protocol = sent, hosted) with
+              | Ok _, true, true | Error _, false, _ -> true
+              | Ok run, true, false -> (
+                  match
+                    Lwt_main.run
+                      (Run.run run ~fuel:Run.unmetered ~seen:[]
+                         (Handler.channelled (Kernel.Channels.make ()) (Handler.staged (Os.workspace os) Handler.Open))
+                         ~settle:(fun _ -> Lwt.return (Ok ())))
+                  with
+                  | Ok (Finished (Ok value), _) -> String.equal (Value.to_elm value) message
+                  | _ -> false)
+              | Ok _, false, _ | Error _, true, _ -> false) );
+      ( "the host steers a running session through the end it holds",
+        fun () ->
+          property "the host steers a running session through the end it holds" ~count:30
+            QCheck2.Gen.(string_size ~gen:printable (int_bound 40))
+            (fun goal ->
+              let os = steered () in
+              let channels = Kernel.Channels.make () in
+              let held = { Kernel.End.channel = Hosted { name = "steer"; protocol = "String" }; side = First } in
+              let channelled = Handler.channelled channels (Handler.staged (Os.workspace os) Handler.Open) in
+              let handler =
+                {
+                  Handler.perform =
+                    (fun tool sources state ->
+                      (match tool with
+                      | Receive _ ->
+                          Lwt.async (fun () ->
+                              let+ () = Lwt.pause () in
+                              Kernel.Channels.sent channels held (Value.V_string goal))
+                      | _ -> ());
+                      channelled.perform tool sources state);
+                }
+              in
+              let report, events =
+                within (unlimited os)
+                  (talking os
+                     (program "()" "receive steer |> andThen (\\goal -> send steer (\"got \" ++ goal))")
+                     handler)
+              in
+              report.ending = Ok "Done."
+              && Lwt.state (Kernel.Channels.received channels held) = Return (Value.V_string ("got " ^ goal))
+              && List.exists
+                   (fun (event : Driver.event) ->
+                     match event with
+                     | Performed { tool = Receive _; result = Ok (V_string got); _ } -> String.equal got goal
+                     | _ -> false)
+                   (logged events)) );
       ( "kill ends the subtree and the journal is well formed after a kill at any step",
         fun () ->
           property "kill ends the subtree and the journal is well formed after a kill at any step" ~count:120 scenario

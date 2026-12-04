@@ -52,6 +52,7 @@ val judging :
   (system:string -> Llm.message list -> (Llm.reply, [ `Llm of Llm.error ]) result Lwt.t) -> 'state t -> 'state t
 
 val asking : (question:string -> string list -> string option Lwt.t) -> 'state t -> 'state t
+val channelled : Value.t Kernel.Channels.t -> 'state t -> 'state t
 
 (** The layers an OS boots around the tools, outermost first. *)
 module Boot : sig
@@ -86,4 +87,4 @@ val booted :
   'state t ->
   'state t
 val interpret :
-  Kernel.Table.t -> 'state t -> Interp.t -> 'state -> Value.task -> (outcome * 'state) Lwt.t
+  Kernel.Process.t -> 'state t -> Interp.t -> 'state -> Value.task -> (outcome * 'state) Lwt.t

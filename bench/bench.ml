@@ -114,7 +114,7 @@ let () =
                       | Ok started -> (
                           match
                             Lwt_main.run
-                              (Handler.interpret Kernel.Table.empty (Handler.run (Tools.at workspace)) program ()
+                              (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) (Handler.run (Tools.at workspace)) program ()
                                  started)
                           with
                           | Finished (Ok value), () -> (Ok (Value.to_elm value), [ 1 ])

@@ -1,0 +1,10 @@
+{"task":"Take the goal the host sends and answer it.","directory":"/project","abi":6,"image":"bdbd98a501e098e78f9725d0aa865776be72ec48e4af903eb801851003c77263"}
+{"wrote":"Taking the goal from the host.\n\n```elm\nmodule Main exposing (main)\n\nimport Agent exposing (..)\n\n\nmain : Task IoErr String\nmain =\n    receive steer\n        |> andThen (\\goal -> duplicate (\\r -> { send = r.send }) steer |> map (\\reply -> ( goal, reply )))\n        |> andThen (\\( goal, reply ) -> channel |> andThen (\\( a, b ) -> send a goal |> andThen (\\_ -> receive b)) |> andThen (\\echoed -> send reply (\"done: \" ++ echoed) |> map (\\_ -> echoed)))\n```\n"}
+{"performed":{"tool":{"receive":{"hosted":"steer","protocol":"String","side":"second"}},"result":{"ok":{"string":"tidy"}},"staged":[]}}
+{"performed":{"tool":{"duplicate":{"handle":1,"copy":2,"rights":["send"]}},"result":{"ok":{"unit":null}},"staged":[]}}
+{"performed":{"tool":{"open":3},"result":{"ok":{"unit":null}},"staged":[]}}
+{"performed":{"tool":{"send":{"end":{"made":3,"side":"first"},"message":{"string":"tidy"}}},"result":{"ok":{"unit":null}},"staged":[]}}
+{"performed":{"tool":{"receive":{"made":3,"side":"second"}},"result":{"ok":{"string":"tidy"}},"staged":[]}}
+{"performed":{"tool":{"send":{"end":{"hosted":"steer","protocol":"String","side":"second"},"message":{"string":"done: tidy"}}},"result":{"ok":{"unit":null}},"staged":[]}}
+{"ran":"main finished with:\n\"tidy\""}
+{"answered":"Done: tidy."}

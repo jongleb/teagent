@@ -82,7 +82,7 @@ let decided os history (tool : Value.tool) sources =
     | Shell command -> texts "Shell" [ command ]
     | Call { name; argument } ->
         texts "Call" [ name; (match argument with V_string text -> text | other -> Value.to_elm other) ]
-    | Enter _ | Leave | Merge _ -> None
+    | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ -> None
   in
   let source (source : Value.source) =
     match source with
@@ -401,7 +401,7 @@ let ambient os =
 let granting handles os =
   let checked =
     List.fold_left
-      (fun collected (name, handle) ->
+      (fun collected (name, (handle : Kernel.Handle.t)) ->
         Result.bind collected (fun named ->
             let taken = List.exists (fun (other, _) -> String.equal other name) named in
             let shaped =
@@ -417,11 +417,15 @@ let granting handles os =
                   (fun reason -> "the handle " ^ name ^ " is not granted: " ^ reason)
                   (Result.map
                      (fun handle -> named @ [ (name, handle) ])
-                     (List.fold_left
-                        (fun found from ->
-                          match found with Ok _ -> found | Error _ -> Kernel.Handle.derived ~from handle)
-                        (Error "the OS holds nothing to derive it from")
-                        (ambient os @ List.map snd named)))))
+                     (match handle.reaches with
+                     | End { channel = Made _; _ } -> Error "only a program opens a channel of its own"
+                     | End { channel = Hosted _; _ } -> Ok handle
+                     | Project | Under _ | Shell | Server _ ->
+                         List.fold_left
+                           (fun found from ->
+                             match found with Ok _ -> found | Error _ -> Kernel.Handle.derived ~from handle)
+                           (Error "the OS holds nothing to derive it from")
+                           (ambient os @ List.map snd named)))))
       (Ok os.allows.handles) handles
   in
   Result.bind checked (fun handles ->
@@ -563,7 +567,9 @@ let class_of os (tool : Value.tool) =
                           })
                   (Api.operation api key))
         | _ -> None)
-    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ -> None
+    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _
+    | Receive _ ->
+        None
   with
   | Some class_ -> class_
   | None -> (
@@ -595,12 +601,13 @@ let exposure os calls =
     | Kernel Agent_shell, `Offline -> Some ("shell", [ `Reads ])
     | Kernel Agent_shell, `Networked -> Some ("shell with --net", [ `Reads; `Inward; `Outward ])
     | Kernel Agent_hole, _ -> Some ("hole", [ `Inward ])
+    | Kernel Agent_receive, _ -> Some ("receive", [ `Inward ])
     | Driver "person.ask", _ -> None
     | Driver name, _ -> Some (name, [ `Inward ])
     | Computed, _ -> Some ("a driver call", [ `Inward; `Outward ])
     | ( Kernel
           ( Agent_write | Agent_edit | Agent_enter | Agent_leave | Agent_merge | Agent_call | Agent_through
-          | Task_succeed | Task_fail | Task_and_then | Task_map | Task_map_err | Task_on_error
+          | Agent_channel | Agent_duplicate | Agent_send | Task_succeed | Task_fail | Task_and_then | Task_map | Task_map_err | Task_on_error
           | Task_batch ),
         _ ) ->
         None
@@ -616,7 +623,7 @@ let exposure os calls =
   | (_ :: _ as reads), (_ :: _ as inward), (_ :: _ as outward) -> Some { reads; inward; outward }
   | _ -> None
 
-let abi = 5
+let abi = 6
 
 let imaged version os =
   let texts strings = `List (List.map (fun text -> `String text) strings) in
@@ -668,7 +675,7 @@ let imaged version os =
                              (fun (_, (handle : Kernel.Handle.t)) ->
                                match handle.reaches with
                                | Server "model" -> Some Device.Held_model
-                               | Project | Under _ | Shell | Server _ -> None)
+                               | Project | Under _ | Shell | Server _ | End _ -> None)
                              os.allows.handles))) );
                ("skills", texts (List.sort String.compare (List.map Lang.Skill.source (os.skills @ os.saved))));
                ("seconds", `Int os.allows.seconds);
@@ -687,7 +694,15 @@ let imaged version os =
                             | Project -> ("fs", `String ".")
                             | Under directory -> ("fs", `String (directory :> string))
                             | Shell -> ("shell", `Null)
-                            | Server server -> ("server", `String server));
+                            | Server server -> ("server", `String server)
+                            | End { channel; side } ->
+                                ( "end",
+                                  `Assoc
+                                    ((match channel with
+                                     | Made number -> [ ("made", `Int number) ]
+                                     | Hosted { name; protocol } ->
+                                         [ ("hosted", `String name); ("protocol", `String protocol) ])
+                                    @ [ ("side", `String (match side with First -> "first" | Second -> "second")) ]) ));
                             ("rights", texts (List.map Kernel.Right.name handle.rights));
                           ])
                       os.allows.handles) )
@@ -706,14 +721,20 @@ let replays ~abi:logged ~image:recorded os =
   | 4, handles, _
     when List.exists
            (fun (_, (handle : Kernel.Handle.t)) ->
-             match handle.reaches with Server _ -> true | Project | Under _ | Shell -> false)
+             match handle.reaches with Server _ -> true | Project | Under _ | Shell | End _ -> false)
            handles ->
       Error "the log speaks ABI 4, which has no server handles, and this OS grants one"
-  | (2 | 3 | 4 | 5), _, _ -> (
+  | (4 | 5), handles, _
+    when List.exists
+           (fun (_, (handle : Kernel.Handle.t)) ->
+             match handle.reaches with End _ -> true | Project | Under _ | Shell | Server _ -> false)
+           handles ->
+      Error "the log speaks an ABI before 6, which has no channels, and this OS grants a channel end"
+  | (2 | 3 | 4 | 5 | 6), _, _ -> (
       match String.equal (imaged logged os) recorded with
       | true -> Ok os
       | false ->
           Error
             ("the log was made on image " ^ recorded ^ ", and this OS is image " ^ imaged logged os
            ^ " under ABI " ^ string_of_int logged))
-  | _, _, _ -> Error (Printf.sprintf "the log speaks ABI %d, and this teagent replays ABI 2 to 5" logged)
+  | _, _, _ -> Error (Printf.sprintf "the log speaks ABI %d, and this teagent replays ABI 2 to 6" logged)

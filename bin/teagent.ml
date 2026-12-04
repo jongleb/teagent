@@ -319,8 +319,8 @@ let () =
   in
   let tooled os =
     Result.fold
-      ~ok:(fun provider -> Handler.asking asked (Handler.judging (Llm.answered provider ~limit:Llm.longest) (Handler.staged (Os.workspace os) !shell)))
-      ~error:(fun _ -> Handler.asking asked (Handler.staged (Os.workspace os) !shell))
+      ~ok:(fun provider -> Handler.asking asked (Handler.judging (Llm.answered provider ~limit:Llm.longest) (Handler.channelled (Kernel.Channels.make ()) (Handler.staged (Os.workspace os) !shell))))
+      ~error:(fun _ -> Handler.asking asked (Handler.channelled (Kernel.Channels.make ()) (Handler.staged (Os.workspace os) !shell)))
       (Llm.configured ~model:!model ~effort:!effort ~openai:!openai)
   in
   let live os =
@@ -331,7 +331,7 @@ let () =
           Driver.ask = (fun ~system history -> Llm.answered provider ~limit:Llm.longest ~system history);
           approve = approved;
           person;
-          handler = Handler.asking asked (Handler.judging (Llm.answered provider ~limit:Llm.longest) (Handler.staged (Os.workspace os) !shell));
+          handler = Handler.asking asked (Handler.judging (Llm.answered provider ~limit:Llm.longest) (Handler.channelled (Kernel.Channels.make ()) (Handler.staged (Os.workspace os) !shell)));
           commit = Tools.commit (Os.workspace os);
           keep = Tools.keep (Os.workspace os);
           os;

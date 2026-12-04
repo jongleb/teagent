@@ -127,7 +127,7 @@ let () =
          | Ok (program, task) ->
              let outcome, () =
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.judging
                        (Llm.answered ~limit:Llm.longest
                           (Llm.Openai_compatible
@@ -146,7 +146,7 @@ let () =
          | Ok (program, task) ->
              let outcome, () =
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty (Handler.run (Tools.at workspace)) program () task)
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) (Handler.run (Tools.at workspace)) program () task)
              in
              finished "run 01_rename"
                (function
@@ -185,7 +185,7 @@ let () =
          | Ok (program, task) ->
              let outcome, () =
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty (Handler.run (Tools.at workspace)) program () task)
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) (Handler.run (Tools.at workspace)) program () task)
              in
              finished "local recursion"
                (function
@@ -205,7 +205,7 @@ let () =
          | Ok (program, task) ->
              let outcome, () =
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty (Handler.run (Tools.at workspace)) program () task)
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) (Handler.run (Tools.at workspace)) program () task)
              in
              finished "filter on read text"
                (function
@@ -243,7 +243,7 @@ let () =
          | Ok (program, task) ->
              let outcome, () =
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty (Handler.run (Tools.at workspace)) program () task)
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) (Handler.run (Tools.at workspace)) program () task)
              in
              finished "run tools"
                (function
@@ -302,7 +302,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged (Tools.at workspace) Handler.Disabled)
                     program Handler.Overlay.empty task)
              with
@@ -378,7 +378,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged limited Handler.Contained)
                     program Handler.Overlay.empty task)
              with
@@ -454,7 +454,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged limited Handler.Contained)
                     program Handler.Overlay.empty task)
              with
@@ -475,7 +475,7 @@ let () =
          | Ok (program, task) -> (
              let staged = Handler.staged (Tools.at workspace) Handler.Open in
              match
-               Lwt_main.run (Handler.interpret Kernel.Table.empty staged program Handler.Overlay.empty task)
+               Lwt_main.run (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) staged program Handler.Overlay.empty task)
              with
              | Stopped (Tool (Shell "dune test") as rest), overlay -> (
                  match
@@ -499,7 +499,7 @@ let () =
                      match
                        ( contents workspace "lib/a.ml",
                          Lwt_main.run
-                           (Handler.interpret Kernel.Table.empty staged program Handler.Overlay.empty rest) )
+                           (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) staged program Handler.Overlay.empty rest) )
                      with
                      | "let x = Foo.baz 1\n", (outcome, _) ->
                          finished "staged 01_rename"
@@ -529,7 +529,7 @@ let () =
          | Ok (program, task) ->
              let outcome, _ =
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged (Tools.at workspace) Handler.Open)
                     program Handler.Overlay.empty task)
              in
@@ -551,7 +551,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged (Tools.at workspace) Handler.Open)
                     program Handler.Overlay.empty task)
              with
@@ -581,7 +581,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged (Tools.at workspace) Handler.Disabled)
                     program Handler.Overlay.empty task)
              with
@@ -640,7 +640,7 @@ let () =
            with
            | Error _ -> None
            | Ok (program, task) ->
-               let _ = Lwt_main.run (Handler.interpret Kernel.Table.empty watching program () task) in
+               let _ = Lwt_main.run (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty) watching program () task) in
                List.find_map
                  (fun ((tool : Value.tool), sources) ->
                    match tool with Call _ -> Some sources | _ -> None)
@@ -762,7 +762,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged (Tools.at workspace) Handler.Contained)
                     program Handler.Overlay.empty task)
              with
@@ -802,7 +802,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged (Tools.at workspace) Handler.Contained)
                     program Handler.Overlay.empty task)
              with
@@ -824,7 +824,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged (Tools.at workspace) Handler.Contained)
                     program Handler.Overlay.empty task)
              with
@@ -864,7 +864,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged (Tools.at workspace) Handler.Contained)
                     program Handler.Overlay.empty task)
              with
@@ -897,7 +897,7 @@ let () =
          | Ok (program, task) -> (
              match
                Lwt_main.run
-                 (Handler.interpret Kernel.Table.empty
+                 (Handler.interpret (Kernel.Process.of_table Kernel.Table.empty)
                     (Handler.staged (Tools.at workspace) Handler.Contained)
                     program Handler.Overlay.empty task)
              with

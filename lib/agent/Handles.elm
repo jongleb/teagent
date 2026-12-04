@@ -30,6 +30,18 @@ type Call
     = Call
 
 
+type End p
+    = End
+
+
+type Send
+    = Send
+
+
+type Receive
+    = Receive
+
+
 readIn : Handle Fs { r | read : Read } -> String -> Task IoErr String
 readIn handle path =
     Elm.Kernel.Agent.through handle (Elm.Kernel.Agent.read path)
@@ -55,6 +67,21 @@ shellIn handle command =
     Elm.Kernel.Agent.through handle (Elm.Kernel.Agent.shell command)
 
 
-duplicate : (r -> s) -> Handle o r -> Handle o s
+duplicate : (r -> s) -> Handle o r -> Task IoErr (Handle o s)
 duplicate narrow (Handle number rights) =
-    Handle number (narrow rights)
+    Elm.Kernel.Agent.duplicate (Handle number rights) (narrow rights)
+
+
+channel : Task IoErr ( Handle (End p) { receive : Receive, send : Send }, Handle (End p) { receive : Receive, send : Send } )
+channel =
+    Elm.Kernel.Agent.channel ()
+
+
+send : Handle (End p) { r | send : Send } -> p -> Task IoErr ()
+send handle message =
+    Elm.Kernel.Agent.send handle message
+
+
+receive : Handle (End p) { r | receive : Receive } -> Task IoErr p
+receive handle =
+    Elm.Kernel.Agent.receive handle

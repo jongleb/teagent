@@ -1,9 +1,9 @@
-# teagent ABI, version 5
+# teagent ABI, version 6
 
 This is the contract between a program, the runtime that performs its calls, and the log that
 records them. Another runtime that implements it can run the same programs, and a log written by
 one build replays under any build of the same version. The version is `Os.abi`; every session
-log names it on its first line. A build of version 5 also replays logs of versions 2 to 4 (see
+log names it on its first line. A build of version 6 also replays logs of versions 2 to 5 (see
 the end).
 
 The ABI has four parts: the call table, the JSON of values, the session log, and the image.
@@ -62,6 +62,9 @@ type Read                   -- rights; no program can make one
 type Write
 type Exec
 type Call
+type End p                  -- one end of a channel whose messages have the type p
+type Send
+type Receive
 
 layer : Handle Fs { read : Read, write : Write }   -- one value per handle the OS grants
 
@@ -72,11 +75,24 @@ grepIn : Handle Fs { r | read : Read } -> { pattern : String, glob : String } ->
 shellIn : Handle Shell { r | exec : Exec } -> String -> Task IoErr { out : String, code : Int }
 Model.judge : Handle Server { r | call : Call } -> String -> List String -> Task ModelErr String
                             -- in place of the plain one, when the OS grants a model handle
-duplicate : (r -> s) -> Handle o r -> Handle o s
+duplicate : (r -> s) -> Handle o r -> Task IoErr (Handle o s)
+channel : Task IoErr ( Handle (End p) { receive : Receive, send : Send }, Handle (End p) { receive : Receive, send : Send } )
+send : Handle (End p) { r | send : Send } -> p -> Task IoErr ()
+receive : Handle (End p) { r | receive : Receive } -> Task IoErr p
 ```
 
-`duplicate (\r -> { read = r.read }) layer` is a copy of `layer` with only `read`: the function
-can only pick rights out of the handle's own, so a copy is never wider. A path through a handle
+`duplicate (\r -> { read = r.read }) layer` makes a copy of `layer` with only `read`. It is a
+call: the runtime numbers the copy next in the process's table, with the rights that the original
+holds there, the copy presented and the function kept, so a copy is never wider than what it was
+made from, whatever tokens the function returns.
+
+`channel` opens a channel and gives its two ends, numbered next in the process's table; what one
+end sends, the other receives, in order. `p` is the channel's protocol: a message of another
+type does not compile. A host may grant an end of a channel it opened, with the protocol it
+chose: `steer : Handle (End String) { receive : Receive }`; the host writes into the other end,
+which is how it steers a running session. `receive` waits until a message arrives. A message
+cannot hold a function or a task (`Denied`). A host that serves no channels refuses `send` and
+`receive` with `Denied`. A path through a handle
 on a directory is relative to that directory; `..` is refused, and `grepIn` gives paths relative
 to it too.
 
@@ -94,11 +110,25 @@ read a root.
 At run time the handle carries its number and the rights its copy kept. Before anything else,
 the runtime checks the number against the OS's table, and the right the call needs (`read` for
 `readIn` and `grepIn`, `write` for `writeIn` and `editIn`, `exec` for `shellIn`, `call` for a
-server's call, which must also be one of that server's, `model.*` for the model) against both the
-table and the copy. A call that fails the check fails with `Denied` and reaches nothing: not the
+server's call, which must also be one of that server's, `model.*` for the model, `send` and
+`receive` on a channel end) against both the table and the copy. The table belongs to the running
+program: it starts as the OS's handles, numbered from 1 in order, and grows with each copy and
+each channel the program makes; a spawned child shares its parent's. A call that fails the check fails with `Denied` and reaches nothing: not the
 person's rules, not the budget, not the journal. A call that passes becomes the plain call of the
 table above, with the directory joined to its path, and goes on from there; the log records that
-plain call. `through` is the one kernel all of these share; like `andThen`, it is not a call.
+plain call. The calls of the table below have no plain form and are made only this way:
+
+| Function | Class | Call |
+| --- | --- | --- |
+| `duplicate` | Pure | `{"duplicate": {"handle": n, "copy": m, "rights": ["read", ...]}}` |
+| `channel` | Pure | `{"open": n}`, the ends numbered `n` and `n + 1` |
+| `send` | Pure | `{"send": {"end": end, "message": value}}` |
+| `receive` | Pure | `{"receive": end}`, the message as its result |
+
+An `end` is `{"made": n, "side": "first"}` for a channel the program opened at `n`, or
+`{"hosted": name, "protocol": type, "side": "second"}` for one the host opened; `first` is the
+end numbered `n`. Since the numbers are in the calls, a replay that numbered a channel or a copy
+otherwise would leave the log there. `through` is the one kernel all of these share; like `andThen`, it is not a call.
 
 The ambient calls (`read`, `write`, `edit`, `grep`, `shell`) remain for an OS that offers them,
 and act on the whole project. An OS that offers none of them leaves a program only its handles.
@@ -154,7 +184,7 @@ them is edited element by element when its length did not change, and spliced wh
 A log is JSON lines. The first line is the header:
 
 ```json
-{"task": "...", "directory": "/path", "abi": 4, "image": "<64 hex digits>"}
+{"task": "...", "directory": "/path", "abi": 6, "image": "<64 hex digits>"}
 ```
 
 Each later line is one event, an object with a single key:
@@ -208,7 +238,7 @@ The image is the BLAKE2b-256 hash, in hex, of this JSON, written without spaces 
 keys in this order:
 
 ```json
-{"abi": 4,
+{"abi": 6,
  "offers": ["bash", "read", "write", "edit", "grep", "run", "fetch", "model", "person"],
  "mounts": [["path", "hidden"], ...],
  "reads": "anywhere" or ["/abs/path", ...],
@@ -222,7 +252,9 @@ keys in this order:
              {"name": "project", "fs": ".", "rights": ["read"]},
              {"name": "sh", "shell": null, "rights": ["exec"]},
              {"name": "widget", "fs": "/widgets", "rights": ["read", "write"]},
-             {"name": "model", "server": "model", "rights": ["call"]}],
+             {"name": "model", "server": "model", "rights": ["call"]},
+             {"name": "steer", "end": {"hosted": "steer", "protocol": "String", "side": "second"},
+              "rights": ["receive", "send"]}],
  "roots": ["widgets"]}
 ```
 
@@ -242,11 +274,15 @@ A new version is needed for any change to the call table (a call added, removed 
 a class changed), to the JSON of values, calls or events, to the meaning of an event, or to how
 the image is computed. The list of files other programs run is part of the
 version too. A change to a driver's or a skill's source changes only the image.
-`test/sessions/abi5.jsonl` is a session logged under version 5: a program reads the project and
-asks `Model.judge` through the model handle. Every build of version 5 must replay it exactly.
-`test/sessions/abi4.jsonl` (a spawned child writes a root through a handle, and the parent
-merges it and searches the root), `abi3.jsonl` and `abi2.jsonl`, logged under versions 4, 3 and
-2, must replay exactly too.
+`test/sessions/abi6.jsonl` is a session logged under version 6: a program receives its goal
+through an end the host granted, copies the end with only `send`, passes the goal through a
+channel of its own and sends its answer back. Every build of version 6 must replay it exactly.
+`test/sessions/abi5.jsonl` (a program reads the project and asks `Model.judge` through the model
+handle), `test/sessions/abi4.jsonl` (a spawned child writes a root through a handle, and the parent
+merges it and searches the root), `abi3.jsonl` and `abi2.jsonl`, logged under versions 5, 4, 3 and
+2, must replay exactly too. In version 6 `duplicate` became a call that returns a task, so a
+program of an older log that copies a handle no longer compiles, and its replay leaves the log
+at that program.
 
 Before a program or the code for a hole runs, teagent looks at the calls it can reach. If it
 can read the project (`read`, `grep`, `shell`), take in text from outside (a driver call, a

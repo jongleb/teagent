@@ -175,7 +175,9 @@ let driven job (world : Driver.world) ~on ~cancelled task =
               in
               (match tool with
               | Shell _ -> Job.charge job Shells 1
-              | Read _ | Write _ | Edit _ | Grep _ | Call _ | Enter _ | Leave | Merge _ -> ());
+              | Read _ | Write _ | Edit _ | Grep _ | Call _ | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _
+              | Receive _ ->
+                  ());
               stopping (fun () -> world.handler.perform tool sources state));
         };
       keep = (fun ~name source -> stopping (fun () -> world.keep ~name source));

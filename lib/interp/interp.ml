@@ -787,37 +787,45 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
                    | Task_map_err -> Map_err { callback; task }
                    | Task_on_error | Agent_read | Agent_write | Agent_edit | Agent_grep | Agent_shell
                    | Agent_hole | Agent_call | Agent_enter | Agent_leave | Agent_merge | Agent_through
-                   | Task_succeed | Task_fail | Task_batch ->
+                   | Agent_channel | Agent_duplicate | Agent_send | Agent_receive | Task_succeed | Task_fail
+                   | Task_batch ->
                        On_error { callback; task }))
           | _ -> stuck ("a task kernel with the wrong arguments: " ^ Data.Name.to_string name))
-      | Some Agent_through, [ handle; built ] -> (
-          let held, handle = Value.plain handle and called, built = peeled built in
-          let carried, built =
-            match built with
-            | V_task (Labelled { sources; task }) -> (sources, Value.V_task task)
-            | _ -> ([], built)
+      | Some ((Agent_through | Agent_send | Agent_receive | Agent_duplicate) as kernel), handle :: rest -> (
+          let held, handle = Value.plain handle in
+          let tokens =
+            List.filter_map (fun (label, token) ->
+                Option.bind (Kernel.Right.of_name label) (fun right ->
+                    match token with
+                    | Value.V_constr { constructor = { module_name = "Agent"; name }; arguments = [] }
+                      when String.equal name (String.capitalize_ascii label) ->
+                        Some right
+                    | _ -> None))
           in
-          match (handle, built) with
-          | ( V_constr { constructor = { module_name = "Agent"; name = "Handle" }; arguments = [ V_number number; V_record rights ] },
-              V_task (Tool tool) ) ->
-              Value.labelled (held @ called @ carried)
-                (V_task
-                   (Held
-                      {
-                        handle = Float.to_int number;
-                        presented =
-                          List.filter_map
-                            (fun (label, token) ->
-                              Option.bind (Kernel.Right.of_name label) (fun right ->
-                                  match token with
-                                  | Value.V_constr { constructor = { module_name = "Agent"; name }; arguments = [] }
-                                    when String.equal name (String.capitalize_ascii label) ->
-                                      Some right
-                                  | _ -> None))
-                            rights;
-                        tool;
-                      }))
-          | _ -> stuck "through: a call that is not a tool on a handle")
+          match handle with
+          | V_constr { constructor = { module_name = "Agent"; name = "Handle" }; arguments = [ V_number number; V_record rights ] }
+            -> (
+              let asking sources asked =
+                Value.labelled (held @ sources)
+                  (V_task (Held { handle = Float.to_int number; presented = tokens rights; asked }))
+              in
+              match (kernel, rest) with
+              | Agent_through, [ built ] -> (
+                  match peeled built with
+                  | called, V_task (Labelled { sources; task = Tool tool }) -> asking (called @ sources) (Acting tool)
+                  | called, V_task (Tool tool) -> asking called (Acting tool)
+                  | _ -> stuck "through: a call that is not a tool")
+              | Agent_send, [ message ] ->
+                  let carried, message = Value.plain message in
+                  asking carried (Sending message)
+              | Agent_receive, [] -> asking [] Receiving
+              | Agent_duplicate, [ record ] -> (
+                  match Value.plain record with
+                  | carried, (V_record fields as record) -> asking carried (Duplicating { kept = tokens fields; record })
+                  | _ -> stuck "duplicate: rights that are not a record")
+              | _, _ -> stuck ("a handle kernel with the wrong arguments: " ^ Data.Name.to_string name))
+          | _ -> stuck ("a handle kernel on a value that is not a handle: " ^ Data.Name.to_string name))
+      | Some Agent_channel, [ _ ] -> V_task Opened
       | Some Task_batch, [ tasks ] -> (
           let listed, tasks = peeled tasks in
           match tasks with

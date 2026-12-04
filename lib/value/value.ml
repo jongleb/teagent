@@ -54,10 +54,19 @@ and task =
   | On_error of { callback : closure; task : task }
   | Batch of task list
   | Hole of hole
-  | Held of { handle : int; presented : Kernel.Right.t list; tool : tool }
-      (** [tool] made through the handle numbered [handle], with the rights its copy kept. *)
+  | Held of { handle : int; presented : Kernel.Right.t list; asked : asked }
+      (** [asked] made through the handle numbered [handle], with the rights its copy kept. *)
+  | Opened  (** A new channel, both of whose ends the process holds. *)
   | Labelled of { sources : source list; task : task }
       (** A task whose choice or arguments depend on content from [sources]. *)
+
+(** What a program asks of a handle. *)
+and asked =
+  | Acting of tool  (** A call of the table, made where the handle reaches. *)
+  | Sending of t  (** A message through a channel end. *)
+  | Receiving  (** The next message that reaches a channel end. *)
+  | Duplicating of { kept : Kernel.Right.t list; record : t }
+      (** A copy with only the rights in [kept]; [record] is the rights as the program wrote them. *)
 
 (** A place the program left for the agent to fill once it is reached. *)
 and hole = { description : string; locals : t Scope.t  (** Values in scope where it was reached. *) }
@@ -73,6 +82,11 @@ and tool =
   | Enter of (Tools.Path.t * Tools.mount) list  (** A child process begins, narrower by these. *)
   | Leave  (** The child process ends; its changes come back as a value. *)
   | Merge of patch list  (** A child's changes, taken only if nothing moved under them. *)
+  | Open of int  (** A channel whose ends the process numbers [n] and [n + 1]. *)
+  | Duplicate of { handle : int; copy : int; rights : Kernel.Right.t list }
+      (** The handle numbered [copy]: the one numbered [handle] with only [rights]. *)
+  | Send of { through : Kernel.End.t; message : t }
+  | Receive of Kernel.End.t  (** The next message that reaches this end, waiting for one. *)
 
 (** A file a child changed: what it held when the child began, and what the child left. *)
 and patch = { file : string; base : string option; content : string option }
@@ -96,7 +110,8 @@ let sources (tool : tool) =
   | Shell _ -> [ Command ]
   | Leave | Merge _ -> [ Child ]
   | Call { name; _ } -> [ Driver name ]
-  | Write _ | Edit _ | Enter _ -> []
+  | Receive _ -> [ Driver "channel.receive" ]
+  | Write _ | Edit _ | Enter _ | Open _ | Duplicate _ | Send _ -> []
 
 let labelled sources (value : t) =
   let merged more = List.sort_uniq compare (sources @ more) in
@@ -246,6 +261,13 @@ let rec of_json (json : Yojson.Safe.t) : (t, string) result =
   | other -> Error ("not a recorded value: " ^ Yojson.Safe.to_string other)
 
 let tool_to_json (tool : tool) : Yojson.Safe.t =
+  let end_ ({ channel; side } : Kernel.End.t) =
+    `Assoc
+      ((match channel with
+       | Made number -> [ ("made", `Int number) ]
+       | Hosted { name; protocol } -> [ ("hosted", `String name); ("protocol", `String protocol) ])
+      @ [ ("side", `String (match side with First -> "first" | Second -> "second")) ])
+  in
   match tool with
   | Read path -> `Assoc [ ("read", `String path) ]
   | Write { path; content } ->
@@ -292,8 +314,36 @@ let tool_to_json (tool : tool) : Yojson.Safe.t =
                    `Assoc [ ("file", `String file); ("base", text base); ("content", text content) ])
                  patches) );
         ]
+  | Open number -> `Assoc [ ("open", `Int number) ]
+  | Duplicate { handle; copy; rights } ->
+      `Assoc
+        [
+          ( "duplicate",
+            `Assoc
+              [
+                ("handle", `Int handle);
+                ("copy", `Int copy);
+                ("rights", `List (List.map (fun right -> `String (Kernel.Right.name right)) rights));
+              ] );
+        ]
+  | Send { through; message } ->
+      `Assoc [ ("send", `Assoc [ ("end", end_ through); ("message", to_json message) ]) ]
+  | Receive at -> `Assoc [ ("receive", end_ at) ]
 
 let tool_of_json (json : Yojson.Safe.t) : (tool, string) result =
+  let end_ (json : Yojson.Safe.t) : (Kernel.End.t, string) result =
+    let side = function
+      | `String "first" -> Ok Kernel.End.First
+      | `String "second" -> Ok Kernel.End.Second
+      | other -> Error ("not a recorded side: " ^ Yojson.Safe.to_string other)
+    in
+    match json with
+    | `Assoc [ ("made", `Int number); ("side", at) ] ->
+        Result.map (fun side -> { Kernel.End.channel = Made number; side }) (side at)
+    | `Assoc [ ("hosted", `String name); ("protocol", `String protocol); ("side", at) ] ->
+        Result.map (fun side -> { Kernel.End.channel = Hosted { name; protocol }; side }) (side at)
+    | other -> Error ("not a recorded channel end: " ^ Yojson.Safe.to_string other)
+  in
   match json with
   | `Assoc [ ("read", `String path) ] -> Ok (Read path)
   | `Assoc [ ("write", `Assoc [ ("path", `String path); ("content", `String content) ]) ] ->
@@ -337,4 +387,21 @@ let tool_of_json (json : Yojson.Safe.t) : (tool, string) result =
               | _ -> Error ("not a recorded patch: " ^ Yojson.Safe.to_string patch)))
         patches (Ok [])
       |> Result.map (fun patches -> Merge patches)
+  | `Assoc [ ("open", `Int number) ] -> Ok (Open number)
+  | `Assoc [ ("duplicate", `Assoc [ ("handle", `Int handle); ("copy", `Int copy); ("rights", `List rights) ]) ] ->
+      List.fold_right
+        (fun right collected ->
+          Result.bind collected (fun rest ->
+              match right with
+              | `String name ->
+                  Option.fold ~none:(Error ("not a recorded right: " ^ name))
+                    ~some:(fun right -> Ok (right :: rest))
+                    (Kernel.Right.of_name name)
+              | other -> Error ("not a recorded right: " ^ Yojson.Safe.to_string other)))
+        rights (Ok [])
+      |> Result.map (fun rights -> Duplicate { handle; copy; rights })
+  | `Assoc [ ("send", `Assoc [ ("end", through); ("message", message) ]) ] ->
+      Result.bind (end_ through) (fun through ->
+          Result.map (fun message -> Send { through; message }) (of_json message))
+  | `Assoc [ ("receive", at) ] -> Result.map (fun at -> Receive at) (end_ at)
   | other -> Error ("not a recorded tool: " ^ Yojson.Safe.to_string other)

@@ -81,6 +81,11 @@ let () = Job.kill maker "Stopped by the person"
   job is charged what the reply read and wrote, and the rest goes back. A turn that cannot hold
   its estimate and one token ends the job with `Spent Tokens`. A plain `ask` that does not go
   through the server is not counted.
+- Channels are the host's too. `Handler.channelled channels handler` serves the channel calls
+  of the session's programs from `channels : Value.t Kernel.Channels.t`, which the host keeps for
+  the session. To steer a running session (R-T12), the host grants an end of a channel it opened
+  (`Kernel.Object.End { channel = Hosted { name; protocol }; side = Second }`) and writes into
+  the other end with `Kernel.Channels.sent channels`; a program waiting in `receive` gets it.
 - `Server.Model.turn model job ~system messages` is the same turn for the host's own calls, such
   as a planner's: it returns `Error (`Killed reason)` when the job ends before the reply.
 - A job ends when it is killed, when it or a job above it goes past a quota (`Spent Steps`,

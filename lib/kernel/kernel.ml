@@ -1,12 +1,26 @@
 module Right = struct
-  type t = Read | Write | Exec | Call
+  type t = Read | Write | Exec | Call | Send | Receive
 
-  let name = function Read -> "read" | Write -> "write" | Exec -> "exec" | Call -> "call"
-  let of_name text = List.find_opt (fun right -> String.equal (name right) text) [ Read; Write; Exec; Call ]
+  let name = function
+    | Read -> "read"
+    | Write -> "write"
+    | Exec -> "exec"
+    | Call -> "call"
+    | Send -> "send"
+    | Receive -> "receive"
+
+  let of_name text =
+    List.find_opt (fun right -> String.equal (name right) text) [ Read; Write; Exec; Call; Send; Receive ]
+end
+
+module End = struct
+  type channel = Made of int | Hosted of { name : string; protocol : string }
+  type side = First | Second
+  type t = { channel : channel; side : side }
 end
 
 module Object = struct
-  type t = Project | Under of Tools.Path.t | Shell | Server of string
+  type t = Project | Under of Tools.Path.t | Shell | Server of string | End of End.t
 
   let holds (directory : Tools.Path.t) path =
     String.equal (directory :> string) path || String.starts_with ~prefix:((directory :> string) ^ "/") path
@@ -23,14 +37,14 @@ module Handle = struct
           (List.filter
              (fun (right : Right.t) ->
                match (reaches, right) with
-               | (Project | Under _), (Read | Write) | Shell, Exec | Server _, Call -> true
-               | (Project | Under _), (Exec | Call) | Shell, (Read | Write | Call) | Server _, (Read | Write | Exec) ->
+               | (Project | Under _), (Read | Write) | Shell, Exec | Server _, Call | End _, (Send | Receive) -> true
+               | (Project | Under _), (Exec | Call | Send | Receive)
+               | Shell, (Read | Write | Call | Send | Receive)
+               | Server _, (Read | Write | Exec | Send | Receive)
+               | End _, (Read | Write | Exec | Call) ->
                    false)
              rights);
     }
-
-  let duplicate kept handle =
-    { handle with rights = List.filter (fun right -> List.mem right kept) handle.rights }
 
   let derived ~from handle =
     let reach =
@@ -40,11 +54,14 @@ module Handle = struct
           match Tools.place (inner :> string) with `Project -> `Inside | `Root _ -> `Outside)
       | Under outer, Under inner when Object.holds outer (inner :> string) -> `Inside
       | Server outer, Server inner when String.equal outer inner -> `Inside
+      | End outer, End inner when outer = inner -> `Inside
       | Under _, (Project | Under _)
       | Server _, Server _
-      | (Project | Under _ | Server _), Shell
-      | (Shell | Server _), (Project | Under _)
-      | (Project | Under _ | Shell), Server _ ->
+      | End _, End _
+      | (Project | Under _ | Server _ | End _), Shell
+      | (Shell | Server _ | End _), (Project | Under _)
+      | (Project | Under _ | Shell | End _), Server _
+      | (Project | Under _ | Shell | Server _), End _ ->
           `Outside
     in
     match (reach, List.filter (fun right -> not (List.mem right from.rights)) handle.rights) with
@@ -62,36 +79,89 @@ module Table = struct
   let empty = { handles = [||]; bound = [] }
   let of_named ~bound named = { handles = Array.of_list named; bound }
   let named table = Array.to_list table.handles
+end
 
-  let ambient table path =
+module Process = struct
+  type t = { bound : string list; held : (string * Handle.t) Dynarray.t }
+
+  let of_table (table : Table.t) = { bound = table.bound; held = Dynarray.of_array table.handles }
+
+  let ambient process path =
     match Tools.place path with
-    | `Root name when List.mem name table.bound -> Error ("only a handle reaches " ^ path)
+    | `Root name when List.mem name process.bound -> Error ("only a handle reaches " ^ path)
     | `Root _ | `Project -> Ok path
 
-  let merged table path =
+  let merged process path =
     Result.fold ~ok:Result.ok
       ~error:(fun reason ->
         Option.fold ~none:(Error reason)
           ~some:(fun _ -> Ok path)
-          (Array.find_opt
+          (Dynarray.find_opt
              (fun (_, (handle : Handle.t)) ->
                match handle.reaches with
                | Under directory -> List.mem Right.Write handle.rights && Object.holds directory path
-               | Project | Shell | Server _ -> false)
-             table.handles))
-      (ambient table path)
+               | Project | Shell | Server _ | End _ -> false)
+             process.held))
+      (ambient process path)
 
-  let reached table ~number ~presented right =
-    match number >= 1 && number <= Array.length table.handles with
+  let entry process number =
+    match number >= 1 && number <= Dynarray.length process.held with
     | false -> Error (Printf.sprintf "there is no handle numbered %d" number)
-    | true -> (
-        let name, (handle : Handle.t) = table.handles.(number - 1) in
+    | true -> Ok (Dynarray.get process.held (number - 1))
+
+  let reached process ~number ~presented right =
+    Result.bind (entry process number) (fun (name, (handle : Handle.t)) ->
         match (List.mem right handle.rights, List.mem right presented) with
         | true, true -> Ok handle.reaches
-        | false, _ ->
-            Error (Printf.sprintf "the handle %s has no right to %s" name (Right.name right))
+        | false, _ -> Error (Printf.sprintf "the handle %s has no right to %s" name (Right.name right))
         | true, false ->
             Error
               (Printf.sprintf "this copy of the handle %s was made without the right to %s" name
                  (Right.name right)))
+
+  let narrowed process ~number ~presented kept =
+    Result.map
+      (fun (name, (handle : Handle.t)) ->
+        ( name,
+          {
+            handle with
+            rights = List.filter (fun right -> List.mem right presented && List.mem right kept) handle.rights;
+          } ))
+      (entry process number)
+
+  let next process = Dynarray.length process.held + 1
+  let holding process handles = Dynarray.append_list process.held handles
+end
+
+module Channels = struct
+  type 'message t = (End.t, 'message Queue.t * unit Lwt_condition.t) Hashtbl.t
+
+  let make () = Hashtbl.create 8
+
+  let inbox channels (at : End.t) =
+    match Hashtbl.find_opt channels at with
+    | Some found -> found
+    | None ->
+        let made = (Queue.create (), Lwt_condition.create ()) in
+        Hashtbl.replace channels at made;
+        made
+
+  let opened channels channel =
+    List.iter (fun side -> Queue.clear (fst (inbox channels { End.channel; side }))) [ End.First; Second ]
+
+  let sent channels (through : End.t) message =
+    let queue, arrived =
+      inbox channels { through with side = (match through.side with First -> Second | Second -> First) }
+    in
+    Queue.push message queue;
+    Lwt_condition.broadcast arrived ()
+
+  let received channels at =
+    let queue, arrived = inbox channels at in
+    let rec next () =
+      match Queue.take_opt queue with
+      | Some message -> Lwt.return message
+      | None -> Lwt.bind (Lwt_condition.wait arrived) next
+    in
+    next ()
 end

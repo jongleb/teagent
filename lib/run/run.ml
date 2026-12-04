@@ -96,8 +96,9 @@ let run t ~fuel ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
     }
   in
   let program = Interp.load ~budget:(Total (min 10_000_000 (fuel.left ()))) t.modules in
+  let process = Kernel.Process.of_table (Lang.Calls.handles t.calls) in
   let rec stepped task =
-    let* outcome, overlay = Handler.interpret (Lang.Calls.handles t.calls) replaying program Handler.Overlay.empty task in
+    let* outcome, overlay = Handler.interpret process replaying program Handler.Overlay.empty task in
     match outcome with
     | Stopped rest -> (
         let* settled = settle overlay in

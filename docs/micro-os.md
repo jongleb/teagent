@@ -227,8 +227,9 @@ logged under version 2, must replay exactly under every build of it.
 
 Added 2026-12-02. TeaIDE wants teagent to be its kernel (`~/Home/teaide/docs/kernel.md`): every
 effect in TeaIDE goes through teagent, whoever causes it. That turns the OS value into a
-capability system, the way seL4 and Zircon are built. Three pieces are built: handles (R-T163),
-jobs (R-T164) and roots outside the project (R-T168).
+capability system, the way seL4 and Zircon are built. Five pieces are built: handles (R-T163),
+jobs (R-T164), roots outside the project (R-T168), the model as a server (R-T166, first part)
+and channels (R-T165).
 
 ### Handles
 
@@ -242,23 +243,23 @@ away, and a program then has no authority but its handles.
 A program sees each handle as a value of `Agent` whose type shows the rights:
 `layer : Handle Fs { read : Read, write : Write }`. The rights are a record of tokens that no
 program can make. `writeIn : Handle Fs { r | write : Write } -> ...` needs the field, so writing
-through a read-only handle is a type error that names the missing `write`. `duplicate` takes a
-function over the rights record, which can only pick tokens out of it, so a copy is never
-wider. The kernel does not trust the types: at run time a call through a handle carries the
-handle's number and the rights its copy kept, and `Handler.interpret` checks both against the
-OS's table before the call reaches any layer. A refused call fails with `Denied`, reaches
+through a read-only handle is a type error that names the missing `write`. The kernel does not
+trust the types: at run time a call through a handle carries the handle's number and the rights
+its copy kept, and `Handler.interpret` checks both against the process's table before the call
+reaches any layer. A refused call fails with `Denied`, reaches
 nothing and is not logged. An allowed one becomes the plain call with the directory joined to
 its path, so the journal, the person's rules, the budget and replay see what they always saw.
 Types are a check ahead of time; the table is the authority.
 
-Known issue: inside the function given to `duplicate`, a program holds the handle's tokens, and
-there it can call `duplicate` on another handle and hand it those tokens. The copy it builds has
-a type that claims a right of the first handle (`duplicate (\lr -> { ..., p = duplicate (\pr -> {
-read = pr.read, write = lr.write }) project }) layer` types `p` as a `project` that writes). The
-copy cannot leave the function: it ends up inside the rights of another copy, and nothing takes
-rights out of a handle. If it ever could, the table refuses its calls before any effect, because
-the table, not the type, says what `project` may do. The kernel test compiles that program and
-checks that a call on `project` presenting `write` is refused at run time without an effect.
+The table belongs to the process, not the OS (`Kernel.Process`): a run starts with the OS's
+handles, numbered from 1 in order, and the copies and channel ends it makes are numbered on.
+`duplicate` is a call, logged like any other: `{"duplicate": {"handle", "copy", "rights"}}`. The
+kernel gives the copy the rights the original holds in the table, the copy presented and the
+function kept, all three, so a copy is never wider than the entry it came from, whatever tokens
+the function returns. That closed the known issue of the pure `duplicate`, whose function could
+hand one handle's tokens to a copy of another: such a copy now gets only what the table gives
+it. The kernel test makes a copy of a read-only `project` presenting `write` and checks that a
+write through it is refused without an effect.
 
 `spawn` narrows by mounts, and mounts apply to every call of the child, through handles too. So a
 child never holds a right its parent lacks. A child job's OS goes through `Os.within ~parent`,
@@ -332,6 +333,9 @@ is what TeaIDE's Stop and budgets become (holes D55 and D56).
 | A job's journal of host turns, replaying them, the last count of a prompt | `lib/job`, `lib/server` | 34 and 107 |
 | The `call` right, `Server` objects, a call through a server handle | `lib/kernel`, `Handler.interpret` | 16 and 11 |
 | The model handle in the OS: ambient handle, the `Model` module it plugs, image of version 5 | `lib/os` | 24 |
+| The process's table, channel ends, the messages waiting at them | `lib/kernel` (`Process`, `End`, `Channels`) | 95 |
+| `channel`, `send`, `receive`, `duplicate` as calls; the channel layer | `lib/interp`, `Handler` | 36 and 125 |
+| Ends granted by the host, the image of version 6 | `lib/os` | 36 |
 
 The per-call path that is new is about 120 lines: the table lookup, the handler's check, and the
 check of plain calls against roots, which lets every path through when the OS binds none. The
@@ -381,19 +385,42 @@ reaches the model only through what it was handed. A call through it is checked 
 keeps the plain module, so nothing changes for it. The model handle derives from an OS that
 offers `Model`.
 
+### Channels (R-T165)
+
+A channel end is an object (`Kernel.Object.End`) with the rights `send` and `receive`, and its
+protocol is a type parameter: `Handle (End p) { send : Send }`. `channel` opens a channel and
+gives its two ends; `send` and `receive` are calls through handles and pass the same check as
+`readIn`. A message of a type other than `p` does not compile, and a property test checks that
+for program channels and for ends the host grants.
+
+- **Numbering.** `channel` adds two entries to the process's table and is logged as `{"open":
+  n}`, the ends being `n` and `n + 1`; `duplicate` logs the number of its copy. A replay that
+  numbered them otherwise would not match the log, and a property test checks that a replay
+  numbers them the same and answers every call from the log.
+- **Messages.** They wait in `Kernel.Channels`, which the host keeps for the session and puts
+  under the journal with `Handler.channelled channels`. A sent message is logged as the call's
+  argument, a received one as its result, so a replay answers `receive` from the log and sends
+  nothing. A message cannot carry a function or a task, since the log could not hold it.
+- **Blocking and kill.** `receive` waits until a message arrives. Like any call it races the
+  job's end, so a kill ends a blocked `receive`: the session logs `killed` for each open process,
+  innermost first, and the `receive` itself is not logged. A property test kills sessions
+  blocked in `receive` at several depths of `spawn`, after several messages already received,
+  and checks the journal and its replay.
+- **Steering (R-T12).** The host opens a channel of its own, `End { channel = Hosted { name;
+  protocol }; side }`, grants one end to the OS by name (`Os.granting [ ("steer", ...) ]`, which
+  needs no other handle to derive it from, and refuses an end of a program's channel), and
+  writes into the other with `Kernel.Channels.sent`; what the program sends back it reads with
+  `Kernel.Channels.received`. A property test steers a running session this way.
+
+A call through the kernel adds at most 0.34 µs at the median (`bench/kernel_bench.exe`:
+`duplicate` 0.16, `channel` 0.34, `send` 0.13, `receive` 0.12), against a target of 50 µs. ABI 6
+is these calls and the `end` handles of the image.
+
 ### How the next pieces attach
 
-- **R-T165, channels.** A channel end is one more object, with the rights `send` and `receive`,
-  and its protocol as a type parameter: `Handle (End p) { send : Send }`. `send` and `receive`
-  are calls through handles, so they pass the same check. Channels are made while a program runs,
-  so the handle table moves from the OS to the process, and `channel` adds two entries and logs
-  their numbers, so a replay numbers them the same. A `receive` blocks like any call, and a kill
-  already ends a blocked call. Steering a running session (R-T12) is the host writing into the
-  end it holds. Decided 2026-12-02: `duplicate` becomes a call too, cheap and logged, that adds an
-  entry to the process's table with fewer rights, and the type still shows the narrowing; that
-  also closes the known issue above, since the table then holds every copy. There is no seL4
-  revocation tree: a handle goes away by `close` or by killing its job. Killing a child from a
-  program comes with ports, through a handle on an object `Process` with the right `kill`.
+- **Ports, after channels.** There is no seL4 revocation tree: a handle goes away by `close`
+  (not built) or by killing its job. Killing a child from a program comes with ports, through a
+  handle on an object `Process` with the right `kill`.
 - **R-T166, servers the host writes.** Begun with the model (below). `Device.Hosted` already
   pairs an OCaml handler with an Elm module; it goes behind an object `Server name` with the
   right `call` the way the model did: the module's functions take `Handle Server { r | call :
@@ -418,5 +445,13 @@ offers `Model`.
 - A shell sees no root. A command that has to work on the person's layer, such as a formatter,
   would need the root in its clone; that is a handle with `exec` over a root, not built yet.
 - The profile JSON and the command line bind no roots; only a host does, through `Os.binding`.
+- A channel whose two ends the program holds keeps its messages in the host's `Kernel.Channels`.
+  When a session resumes from a log, the sends the log answered were not made again, so a
+  message sent before the end of the log and received after it is lost. Should a replay put the
+  logged sends of such channels back?
+- A spawned child shares its parent's table. Should a child get a table of its own, holding only
+  what its parent hands it, the way Zircon processes do?
+- A message may hold a `Handle` value, and the receiver sees only a number: handles do not move
+  between processes yet. Moving them is what makes channels the way to hand out authority.
 - Budgets are now both: the boot layer's count of calls belongs to the OS, the quota to the job,
   and each stops work on its own.

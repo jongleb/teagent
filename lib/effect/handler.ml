@@ -60,7 +60,8 @@ module Overlay = struct
         }
     | Leave -> (
         match overlay.parents with [] -> overlay | parent :: parents -> { frame = parent; parents })
-    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Merge _ -> added overlay changes
+    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ ->
+        added overlay changes
 
   type hunk = { old_start : int; new_start : int; lines : line list }
   and line = Kept of string | Removed of string | Added of string
@@ -192,7 +193,7 @@ let ran ({ out; code } : Tools.ran) =
   Value.V_record [ ("code", V_number (Float.of_int code)); ("out", V_string out) ]
 
 let class_of devices : Value.tool -> Value.class_ = function
-  | Read _ | Grep _ -> Pure
+  | Read _ | Grep _ | Open _ | Duplicate _ | Send _ | Receive _ -> Pure
   | Write _ | Edit _ | Enter _ | Leave | Merge _ -> Staged
   | Shell _ -> Contained
   | Call { name; argument } -> Device.class_of devices ~name argument
@@ -203,7 +204,32 @@ let answering answer =
       (fun (tool : Value.tool) _ () ->
         match tool with
         | Call { name; argument } -> Lwt.map (fun result -> Performed (result, ())) (answer ~name argument)
-        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ -> Lwt.return Blocked);
+        | Open _ | Duplicate _ -> Lwt.return (Performed (Ok Value.V_unit, ()))
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Send _ | Receive _ ->
+            Lwt.return Blocked);
+  }
+
+let unserved =
+  Value.V_constr
+    {
+      constructor = { module_name = "Agent"; name = "Denied" };
+      arguments = [ V_string "the host serves no channels to this program" ];
+    }
+
+let channelled channels inner =
+  {
+    perform =
+      (fun (tool : Value.tool) sources state ->
+        match tool with
+        | Open number ->
+            Kernel.Channels.opened channels (Made number);
+            Lwt.return (Performed (Ok Value.V_unit, state))
+        | Send { through; message } ->
+            Kernel.Channels.sent channels through message;
+            Lwt.return (Performed (Ok Value.V_unit, state))
+        | Receive at -> Lwt.map (fun message -> Performed (Ok message, state)) (Kernel.Channels.received channels at)
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Enter _ | Leave | Merge _ | Duplicate _ ->
+            inner.perform tool sources state);
   }
 
 let run workspace =
@@ -238,6 +264,8 @@ let run workspace =
         performed (Lwt.map (fun found -> Ok (matches found)) (Tools.grep workspace ~pattern ~glob))
     | Shell command -> performed (Lwt.map (fun done_ -> Ok (ran done_)) (Tools.shell workspace command))
     | Call { name; argument } -> performed (Device.perform workspace ~name argument)
+    | Open _ | Duplicate _ -> performed (Lwt.return (Ok Value.V_unit))
+    | Send _ | Receive _ -> performed (Lwt.return (Error unserved))
   in
   { perform }
 
@@ -250,7 +278,8 @@ let judging turn inner =
             Lwt.map
               (fun result -> Performed (result, state))
               (Device.judged turn argument)
-        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Call _ ->
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Call _ | Open _ | Duplicate _
+        | Send _ | Receive _ ->
             inner.perform tool sources state);
   }
 
@@ -261,7 +290,8 @@ let asking person inner =
         match tool with
         | Call { name = "person.ask"; argument } ->
             Lwt.map (fun result -> Performed (result, state)) (Device.asked person argument)
-        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Call _ ->
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Call _ | Open _ | Duplicate _
+        | Send _ | Receive _ ->
             inner.perform tool sources state);
   }
 
@@ -311,6 +341,8 @@ let staged workspace shell =
   let perform (tool : Value.tool) _ (overlay : Overlay.t) =
     let kept result = Performed (seen result, overlay) in
     match tool with
+    | Open _ | Duplicate _ -> Lwt.return (Performed (Ok Value.V_unit, overlay))
+    | Send _ | Receive _ -> Lwt.return (Performed (Error unserved, overlay))
     | Enter _ -> Lwt.return (Performed (Ok Value.V_unit, Overlay.after overlay tool []))
     | Leave -> (
         let left = Overlay.after overlay tool [] in
@@ -586,7 +618,7 @@ let booted boot ~class_of ~rules ~person ~journal base =
                     | Grep _ -> Some (Ok (V_list []))
                     | Shell _ -> Some (Ok (V_record [ ("code", V_number 126.); ("out", V_string reason) ]))
                     | Call { name; _ } -> Some (Error (Device.refused ~name reason))
-                    | Enter _ | Leave | Merge _ -> None
+                    | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ -> None
                   in
                   match Option.map (fun _ -> rules tool sources) (refusal "") with
                   | None | Some Allow -> checked ()
@@ -654,7 +686,7 @@ let booted boot ~class_of ~rules ~person ~journal base =
               (fun () -> Lwt.return (Trace_core.exit_span span)));
   }
 
-let interpret table handler program state (task : Value.task) =
+let interpret process handler program state (task : Value.task) =
   let rec interpret ~pc state (task : Value.task) =
     let continued callback value state =
       match Interp.apply program callback value with
@@ -709,13 +741,14 @@ let interpret table handler program state (task : Value.task) =
             (fun checked -> Result.fold ~ok:(fun _ -> None) ~error:Option.some checked)
             (match tool with
             | Read path | Write { path; _ } | Edit { path; _ } | Grep { glob = path; _ } ->
-                [ Kernel.Table.ambient table path ]
-            | Merge patches -> List.map (fun (patch : Value.patch) -> Kernel.Table.merged table patch.file) patches
+                [ Kernel.Process.ambient process path ]
+            | Merge patches -> List.map (fun (patch : Value.patch) -> Kernel.Process.merged process patch.file) patches
+            | Open _ | Duplicate _ | Send _ | Receive _ -> [ Error "a channel or a copy is made only by the kernel" ]
             | Shell _ | Call _ | Enter _ | Leave -> [])
         with
         | None -> called tool Fun.id
         | Some reason -> refused reason)
-    | Held { handle; presented; tool } -> (
+    | Held { handle; presented; asked } -> (
         let inside (directory : Tools.Path.t) path = (directory :> string) ^ "/" ^ path in
         let placed (reached : Kernel.Object.t) (tool : Value.tool) =
           match (reached, tool) with
@@ -753,23 +786,90 @@ let interpret table handler program state (task : Value.task) =
           | Server server, (Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _) ->
               Error ("this handle makes only the calls of the " ^ server ^ " server")
           | (Project | Under _ | Shell), Call _ -> Error "this handle reaches no server"
-          | _, (Enter _ | Leave | Merge _) -> Error "this call does not go through a handle"
+          | End _, (Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _) ->
+              Error "this handle is a channel end: it only sends and receives"
+          | _, (Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _) ->
+              Error "this call does not go through a handle"
         in
-        let needed : (Kernel.Right.t, string) result =
-          match tool with
-          | Read _ | Grep _ -> Ok Read
-          | Write _ | Edit _ -> Ok Write
-          | Shell _ -> Ok Exec
-          | Call _ -> Ok Call
-          | Enter _ | Leave | Merge _ -> Error "this call does not go through a handle"
+        let through right placing =
+          match Result.bind (Kernel.Process.reached process ~number:handle ~presented right) placing with
+          | Ok (tool, seen) -> called tool seen
+          | Error reason -> refused reason
         in
-        match
-          Result.bind needed (fun right ->
-              Result.bind (Kernel.Table.reached table ~number:handle ~presented right) (fun reached ->
-                  placed reached tool))
-        with
-        | Ok (tool, seen) -> called tool seen
-        | Error reason -> refused reason)
+        let channel placing =
+          function
+          | Kernel.Object.End at -> placing at
+          | Project | Under _ | Shell | Server _ -> Error "this handle is not a channel end"
+        in
+        match asked with
+        | Acting tool ->
+            Result.fold
+              ~ok:(fun right -> through right (fun reached -> placed reached tool))
+              ~error:refused
+              (match tool with
+              | Read _ | Grep _ -> Ok Kernel.Right.Read
+              | Write _ | Edit _ -> Ok Write
+              | Shell _ -> Ok Exec
+              | Call _ -> Ok Call
+              | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ ->
+                  Error "this call does not go through a handle")
+        | Sending message ->
+            let rec code (value : Value.t) =
+              match value with
+              | V_closure _ | V_task _ -> Some "a message cannot carry a function or a task"
+              | V_list items | V_tuple items -> List.find_map code items
+              | V_record fields -> List.find_map (fun (_, value) -> code value) fields
+              | V_constr { arguments; _ } -> List.find_map code arguments
+              | V_labelled { value; _ } -> code value
+              | V_number _ | V_string _ | V_char _ | V_bool _ | V_unit | V_json _ -> None
+            in
+            through Send
+              (channel (fun through ->
+                   Option.fold ~none:(Ok (Value.Send { through; message }, Fun.id)) ~some:Result.error (code message)))
+        | Receiving -> through Receive (channel (fun at -> Ok (Value.Receive at, Fun.id)))
+        | Duplicating { kept; record } -> (
+            match Kernel.Process.narrowed process ~number:handle ~presented kept with
+            | Error reason -> refused reason
+            | Ok ((_, (copy : Kernel.Handle.t)) as named) ->
+                let number = Kernel.Process.next process in
+                let+ outcome, state =
+                  called
+                    (Duplicate { handle; copy = number; rights = copy.rights })
+                    (fun _ ->
+                      Value.V_constr
+                        { constructor = { module_name = "Agent"; name = "Handle" }; arguments = [ V_number (Float.of_int number); record ] })
+                in
+                (match outcome with
+                | Finished (Ok _) -> Kernel.Process.holding process [ named ]
+                | Finished (Error _) | Stopped _ | Reached _ -> ());
+                (outcome, state)))
+    | Opened ->
+        let number = Kernel.Process.next process in
+        let ended number =
+          Value.V_constr
+            {
+              constructor = { module_name = "Agent"; name = "Handle" };
+              arguments =
+                [
+                  V_number (Float.of_int number);
+                  V_record
+                    (List.map
+                       (fun name -> (String.uncapitalize_ascii name, Value.V_constr { constructor = { module_name = "Agent"; name }; arguments = [] }))
+                       [ "Receive"; "Send" ]);
+                ];
+            }
+        in
+        let+ outcome, state = called (Open number) (fun _ -> Value.V_tuple [ ended number; ended (number + 1) ]) in
+        (match outcome with
+        | Finished (Ok _) ->
+            Kernel.Process.holding process
+              (List.map
+                 (fun side ->
+                   ( "a channel end",
+                     Kernel.Handle.granted (End { channel = Made number; side }) [ Send; Receive ] ))
+                 [ Kernel.End.First; Second ])
+        | Finished (Error _) | Stopped _ | Reached _ -> ());
+        (outcome, state)
     | Hole hole -> Lwt.return (Reached hole, state)
     | And_then { callback; task } -> (
         let* outcome, state = interpret ~pc state task in

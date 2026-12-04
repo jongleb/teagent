@@ -1,4 +1,4 @@
 (library
  (name kernel)
  (public_name teagent.kernel)
- (libraries tools))
+ (libraries tools lwt))

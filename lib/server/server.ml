@@ -1,19 +1,24 @@
 open Lwt.Syntax
 
 module Model = struct
+  type caching = Caches | Uncached
+  type measured = { sent : int; read : int }
+
   type t = {
     longest : int;
     answer : system:string -> limit:int -> Llm.message list -> (Llm.reply, [ `Llm of Llm.error ]) result Lwt.t;
-    mutable known : (string * (Llm.message list * int)) list;
+    mutable known : (string * (Llm.message list * int * caching)) list;
+    mutable measured : measured;
   }
 
-  let served ~longest answer = { longest; answer; known = [] }
+  let served ~longest answer = { longest; answer; known = []; measured = { sent = 0; read = 0 } }
 
   let of_llm provider =
     {
       longest = Llm.longest;
       answer = (fun ~system ~limit messages -> Llm.answered provider ~limit ~system messages);
       known = [];
+      measured = { sent = 0; read = 0 };
     }
 
   let turn model job ~system messages =
@@ -42,12 +47,19 @@ module Model = struct
       | said :: earlier, sent :: later when said = sent -> beyond earlier later
       | _ :: _, _ -> None
     in
+    let tokens bytes =
+      match model.measured with
+      | { read = 0; _ } -> (bytes + 2) / 3
+      | { sent; read } -> ((bytes * read * 11) + (sent * 10) - 1) / (sent * 10)
+    in
     let estimate =
       1
       + Option.value
-          ~default:((String.length system + bytes messages) / 2)
-          (Option.bind (List.assoc_opt system model.known) (fun (before, counted) ->
-               Option.map (fun tail -> counted + (bytes tail / 2)) (beyond before messages)))
+          ~default:(tokens (String.length system + bytes messages))
+          (Option.bind (List.assoc_opt system model.known) (fun (before, counted, caching) ->
+               Option.map
+                 (fun tail -> (match caching with Caches -> (counted + 9) / 10 | Uncached -> counted) + tokens (bytes tail))
+                 (beyond before messages)))
     in
     let tool =
       Value.Call
@@ -76,10 +88,14 @@ module Model = struct
     | Ok held -> (
         let settled = function
           | Ok (reply : Llm.reply) ->
-              Job.spend held (reply.usage.input + reply.usage.cached + reply.usage.written + reply.usage.output);
+              let prompt = reply.usage.input + reply.usage.cached + reply.usage.written in
+              Job.spend held (reply.usage.input + reply.usage.written + reply.usage.output + ((reply.usage.cached + 9) / 10));
+              model.measured <-
+                { sent = model.measured.sent + String.length system + bytes messages; read = model.measured.read + prompt };
               model.known <-
                 List.take 16
-                  ((system, (messages, reply.usage.input + reply.usage.cached + reply.usage.written))
+                  (( system,
+                     (messages, prompt, match reply.usage.cached + reply.usage.written with 0 -> Uncached | _ -> Caches) )
                   :: List.remove_assoc system model.known);
               Ok reply
           | Error problem ->

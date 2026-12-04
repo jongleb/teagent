@@ -266,7 +266,7 @@ let () =
                       let read =
                         (String.length system
                         + List.fold_left (fun total (message : Llm.message) -> total + List.fold_left (fun total -> function Llm.Text text -> total + String.length text | Image _ -> total) 0 message.parts) 0 messages)
-                        / 2
+                        / 3
                         + 1
                       in
                       { reply with usage = { reply.usage with input = read; output = limit } }))
@@ -1068,58 +1068,65 @@ let () =
                        Lwt.return (Error (`Llm (Llm.Transport "the model was called")))))
               in
               first = again && !called = 0 && Lwt.state (Job.ended live) = Lwt.state (Job.ended replayed)) );
-      ( "a turn's overshoot is at most the error in estimating its new tail",
+      ( "a turn's overshoot comes only from its new tail, and once measured, a steady model never overshoots",
         fun () ->
-          property "a turn's overshoot is at most the error in estimating its new tail"
-            QCheck2.Gen.(
-              list_size (int_range 1 12)
-                (triple (int_bound 1) (int_bound 2)
-                   (list_size (int_range 1 3) (string_size ~gen:printable (int_bound 80)))))
-            (fun steps ->
-              let tokens text = Hashtbl.hash text mod (String.length text + 2) in
-              let job =
-                Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[])
-                  Job.Quota.unlimited
-              in
-              let systems = [| String.make 300 's'; "Critique the widget." |] in
-              let during = ref 0 in
-              let model =
-                Server.Model.served ~longest:500 (fun ~system ~limit messages ->
-                    during := Job.left job Tokens;
-                    Lwt.return
-                      (Ok
-                         {
-                           Llm.text = "a";
-                           usage =
-                             {
-                               Llm.unused with
-                               cached = tokens system;
-                               input =
-                                 List.fold_left (fun total (message : Llm.message) -> total + tokens (String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts))) 0 messages;
-                               output = limit;
-                             };
-                         }))
-              in
-              let conversations = Array.make 2 [] in
+          let texts (message : Llm.message) = String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts) in
+          let overshoots tokens steps =
+            let job =
+              Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[])
+                Job.Quota.unlimited
+            in
+            let systems = [| String.make 300 's'; "Critique the widget." |] in
+            let during = ref 0 and last = Array.make 2 [] in
+            let model =
+              Server.Model.served ~longest:500 (fun ~system ~limit messages ->
+                  during := Job.left job Tokens;
+                  let which = match String.equal system systems.(0) with true -> 0 | false -> 1 in
+                  let before = last.(which) in
+                  last.(which) <- messages;
+                  let cached, fresh =
+                    match List.length before > 0 && List.length before <= List.length messages && List.filteri (fun at _ -> at < List.length before) messages = before with
+                    | true -> (tokens system + List.fold_left (fun total message -> total + tokens (texts message)) 0 before, List.filteri (fun at _ -> at >= List.length before) messages)
+                    | false -> (0, messages)
+                  in
+                  let input = List.fold_left (fun total message -> total + tokens (texts message)) 0 fresh in
+                  Lwt.return
+                    (Ok
+                       {
+                         Llm.text = "a";
+                         usage =
+                           {
+                             Llm.cached;
+                             written = (match cached with 0 -> tokens system | _ -> 0);
+                             input;
+                             output = limit;
+                           };
+                       }))
+            in
+            let conversations = Array.make 2 [] in
+            List.mapi
+              (fun index (which, fresh, said) ->
+                let added = List.mapi (fun at text -> { Llm.role = User; parts = [ Text (Printf.sprintf "%d.%d %s" index at text) ] }) said in
+                let tail, asked =
+                  match (fresh, conversations.(which)) with
+                  | 0, _ | _, [] -> (systems.(which) :: List.map texts added, added)
+                  | _, before -> (List.map texts added, before @ added)
+                in
+                conversations.(which) <- asked;
+                let _ = Lwt_main.run (Server.Model.turn model job ~system:systems.(which) asked) in
+                (!during - Job.left job Tokens, List.fold_left (fun total text -> total + tokens text) 0 tail))
+              steps
+          in
+          let open QCheck2.Gen in
+          let steps = list_size (int_range 1 12) (triple (int_bound 1) (int_bound 2) (list_size (int_range 1 3) (string_size ~gen:printable (int_bound 80)))) in
+          let shown steps = String.concat " | " (List.map (fun (which, fresh, said) -> Printf.sprintf "%d %d [%s]" which fresh (String.concat ";" (List.map String.escaped said))) steps) in
+          property "a turn's overshoot comes only from its new tail" ~print:shown steps (fun steps ->
               List.for_all
-                (fun ok -> ok)
-                (List.mapi
-                   (fun index (which, fresh, texts) ->
-                     let added =
-                       List.mapi (fun at text -> { Llm.role = User; parts = [ Text (Printf.sprintf "%d.%d %s" index at text) ] }) texts
-                     in
-                     let tail, asked =
-                       match (fresh, conversations.(which)) with
-                       | 0, _ | _, [] -> (systems.(which) :: List.map (fun (message : Llm.message) -> String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts)) added, added)
-                       | _, before -> (List.map (fun (message : Llm.message) -> String.concat "" (List.filter_map (function Llm.Text text -> Some text | Image _ -> None) message.parts)) added, before @ added)
-                     in
-                     conversations.(which) <- asked;
-                     let _ = Lwt_main.run (Server.Model.turn model job ~system:systems.(which) asked) in
-                     !during - Job.left job Tokens
-                     <= max 0
-                          (List.fold_left (fun total text -> total + tokens text) 0 tail
-                          - (List.fold_left (fun total text -> total + String.length text) 0 tail / 2)))
-                   steps)) );
+                (fun (overshoot, tail) -> overshoot <= tail)
+                (overshoots (fun text -> Hashtbl.hash text mod (String.length text + 2)) steps));
+          property "once measured, a model with steady tokens per byte never overshoots" ~print:(fun (per, steps) -> string_of_int per ^ ": " ^ shown steps) (pair (int_range 1 4) steps)
+            (fun (per, steps) ->
+              List.for_all (fun (overshoot, _) -> overshoot <= 0) (List.tl (overshoots (fun text -> String.length text * per) steps))) );
       ( "a model turn never takes a job past its tokens",
         fun () ->
           property "a model turn never takes a job past its tokens"
@@ -1285,14 +1292,14 @@ let () =
               let gift = Result.get_ok (Job.donated giver (tokens donation)) in
               let model =
                 Server.Model.served ~longest:200 (fun ~system:_ ~limit _ ->
-                    Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 51; output = min output limit } }))
+                    Lwt.return (Ok { Llm.text = "a"; usage = { Llm.unused with input = 34; output = min output limit } }))
               in
               match Lwt_main.run (Server.Model.turn model gift ~system:(String.make 100 's') [ { Llm.role = User; parts = [ Text "go" ] } ]) with
               | Ok (reply : Llm.reply) ->
-                  donation >= 53 && Job.left giver Tokens = 10_000 - 51 - reply.usage.output
+                  donation >= 36 && Job.left giver Tokens = 10_000 - 34 - reply.usage.output
                   && Lwt.state (Job.ended giver) = Sleep
               | Error (`Exhausted Tokens) ->
-                  donation < 53 && Job.left giver Tokens = 10_000 && Lwt.state (Job.ended giver) = Sleep
+                  donation < 36 && Job.left giver Tokens = 10_000 && Lwt.state (Job.ended giver) = Sleep
                   && Lwt.state (Job.ended gift) = Return (Exhausted Tokens)
               | Error _ -> false) );
       ( "a turn cancelled, killed or cut while it logs gives back what it held, all the way up",

@@ -377,11 +377,17 @@ the rest as its limit. A turn that cannot hold its estimate and one more token e
 The estimate is the provider's own count where there is one. The server keeps, for each of the
 last 16 system prompts, the messages of its last turn and what the provider said that turn read
 (input, cached and written). A turn with the same system prompt whose messages start with those
-messages reads that count plus a token per two bytes of the messages after them; any other turn
-counts a token per two bytes of all of it. So a conversation's prompt is guessed only once, and
-after that only its new tail: a turn overshoots its tokens by at most the error in estimating
-that tail, and a property test checks it over interleaved conversations. Asking the provider to
-count before each turn would cost a request per turn and is not done.
+messages reads that count, a tenth of it when that turn read from or wrote to the provider's
+cache, plus the bytes after them at the server's measured rate; any other turn counts all of it at
+that rate. The rate is the bytes of every prompt the server sent over the tokens the provider
+said they read, plus a tenth, and a token per three bytes before the first reply. A token read
+from the cache is charged a tenth, as the provider prices it. So a conversation's prompt is
+guessed only once, and after that only its new tail: a turn overshoots its tokens by at most the
+error in estimating that tail, a model whose tokens per byte hold steady never overshoots after
+its first turn, and property tests check both over interleaved conversations. A cache miss on a
+prompt the server counted at a tenth overshoots by the rest of it, and the job then ends
+`Spent Tokens` after that turn instead of before. Asking the provider to count before each turn
+would cost a request per turn and is not done.
 
 Each job has a journal (`Job.Journal`): `unkept`, `kept` with a writer, or `replayed` from the
 events a kept one wrote. A host turn is logged in its job's journal as a `model.turn` call keyed

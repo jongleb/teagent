@@ -107,13 +107,23 @@ let rooted workspace ~name directory =
   | `Project, _ -> Error (name ^ " is not a name for a root: write it as lowerCamelCase")
   | `Root _, true -> Error ("two roots are called " ^ name)
   | `Root _, false -> (
-      match (Unix.realpath directory, Unix.realpath workspace.root) with
-      | exception Unix.Unix_error _ -> Error ("there is no directory " ^ directory)
-      | real, _ when not (Sys.is_directory real) -> Error (directory ^ " is not a directory")
-      | real, project
+      let rec real directory =
+        match Unix.realpath directory with
+        | real when Sys.is_directory real -> Ok real
+        | _ -> Error (directory ^ " is not a directory")
+        | exception Unix.Unix_error (ENOENT, _, _) -> (
+            match (Filename.basename directory, Filename.dirname directory) with
+            | ("." | ".."), _ -> Error (directory ^ " names a missing directory through . or ..")
+            | _, parent when String.equal parent directory -> Error ("there is no directory " ^ directory)
+            | missing, parent -> Result.map (fun parent -> Filename.concat parent missing) (real parent))
+        | exception Unix.Unix_error _ -> Error ("there is no directory " ^ directory)
+      in
+      match (real directory, Unix.realpath workspace.root) with
+      | Error _ as refused, _ -> refused
+      | Ok real, project
         when List.for_all (apart real) (project :: List.map (fun (root : Root.t) -> root.directory) workspace.roots) ->
           Ok { Root.name; directory = real }
-      | _, _ -> Error (directory ^ " overlaps the project or another root"))
+      | Ok _, _ -> Error (directory ^ " overlaps the project or another root"))
 
 let binding roots workspace = { workspace with roots }
 
@@ -162,14 +172,21 @@ let located workspace access (path : Path.t) =
     match (place path, String.split_on_char '/' path) with
     | `Root name, _ :: _ :: parts ->
         ( Option.map
-            (fun (root : Root.t) -> root.directory)
+            (fun (root : Root.t) -> `Root root.directory)
             (List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots),
           "/" ^ name ^ "/",
           parts )
-    | `Root _, ([] | [ _ ]) | `Project, _ -> (Some workspace.root, "", String.split_on_char '/' path)
+    | `Root _, ([] | [ _ ]) | `Project, _ -> (Some (`Project workspace.root), "", String.split_on_char '/' path)
   in
-  match Option.map Unix.realpath base with
-  | exception Unix.Unix_error _ -> Error (`Tools (Not_found (path :> string)))
+  let missing = Error (`Tools (Not_found (path :> string))) in
+  match Option.map (function `Root directory | `Project directory -> Unix.realpath directory) base with
+  | exception Unix.Unix_error (ENOENT, _, _) -> (
+      let inside = String.concat "/" parts in
+      match (base, access, mounted workspace (prefix ^ inside)) with
+      | Some (`Root directory), `Writing, None -> Ok (directory, Filename.concat directory inside)
+      | Some (`Root _), `Writing, Some _ | Some (`Root _), `Reading, Some Hidden -> denied
+      | Some (`Root _), `Reading, (None | Some (Readonly | Scratch)) | (Some (`Project _) | None), _, _ -> missing)
+  | exception Unix.Unix_error _ -> missing
   | None -> denied
   | Some root ->
       let count = List.length parts in

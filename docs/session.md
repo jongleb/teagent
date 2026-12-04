@@ -133,6 +133,19 @@ tables and the messages of its own channels, with no model and no disk.
 - Hosted channel ends keep what the host sent in the host's `Kernel.Channels`; a host that
   restarts sends again what the session had not received.
 
+## Programs the host writes
+
+`Session.solve ~author` (and `Session.within ~author`) runs a session whose programs the host
+writes, as TeaIDE's widget maker does (R-T170). `author previous` returns the next
+`Driver.Program source` or `Driver.Answer text`, and `previous` says what the last program did:
+`Begun`, `Rejected report` when it did not compile, `Returned text` when it ran. Each program
+goes through everything a model's does: the OS and its boot layers, the journal, the staged
+writes, the approval, the commit, `cancelled` and the job. There is no model: `world.ask` is
+asked only for the code of a hole a program reaches, and the system prompt is never built. There
+is no limit of 8 programs and no nudge. The log records each program as a `wrote` event and the
+answer as `answered`, so the log replays under any `~author`, which is asked only past its end.
+A property test runs up to 12 programs, some that do not compile, and replays them.
+
 ## A layer outside the project
 
 A host gives a session a directory outside the project by binding it as a root and granting a
@@ -153,6 +166,12 @@ let os =
 
 Files of the layer are `/widgets/...` in events, in `Proposed` files and in `Tools.commit`,
 which writes them into the layer. Mounts with rooted paths hide the host's private files there.
+
+The directory need not exist yet (R-T171). `Os.binding` then binds the real path of its nearest
+existing parent with the missing names after it, and checks that it overlaps nothing, as for one
+that exists; a missing name may not be `.` or `..`, and a parent that is a file is refused. Until
+the first commit, a read in the root fails with `NotFound`, and a write is staged as usual;
+`Tools.commit` makes the directory and its parents.
 
 ## The world
 

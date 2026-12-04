@@ -104,7 +104,8 @@ on a directory is relative to that directory; `..` is refused, and `grepIn` give
 to it too.
 
 A handle may reach a root: a directory outside the project that the host binds under a name,
-such as `widgets` for the person's widget folder. A program sees no difference: `layer` has the
+such as `widgets` for the person's widget folder. The directory may not exist yet: a read in it then
+fails with `NotFound`, and the first committed write makes it. A program sees no difference: `layer` has the
 same type and its paths are relative to it. The runtime names a file in a root `/widgets/...`,
 and that is the path the log, the person's rules and the diff the person approves show. In a
 root as in the project, a path is resolved through its links and refused if it ends outside,

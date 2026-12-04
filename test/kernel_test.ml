@@ -351,14 +351,14 @@ let () =
            ( Os.binding "Widgets" (inside "widgets") plain,
              Os.binding "inner" (inside "project/inner") plain,
              Os.binding "around" base plain,
-             Os.binding "nowhere" (inside "missing") plain,
+             Os.binding "nowhere" (inside "project/a.txt/missing") plain,
              Result.bind (Os.binding "w" (inside "widgets") plain) (fun (os, _) ->
                  Os.binding "w" (inside "outside") os),
              Result.bind (Os.binding "w" (inside "widgets") plain) (fun (os, _) ->
                  Os.binding "v" (inside "widgets/sub") os) )
          with
          | Error _, Error _, Error _, Error _, Error _, Error _ -> None
-         | _ -> Some "roots: a bad name, an overlapping or missing directory, or a taken name was bound");
+         | _ -> Some "roots: a bad name, an overlapping directory, one under a file, or a taken name was bound");
         (let base, os = walled () in
          let plain = Os.granted (Filename.concat base "project") ~net:[] |> Os.only [ Os.Run ] in
          let skilled =
@@ -1538,6 +1538,105 @@ let () =
                   && List.nth_opt (List.rev !again) 0 = Some (List.nth asked replies)
                   && List.rev (logged after) |> List.hd = Answered "Another way."
               | false -> report.ending = Ok "Done." && !again = [] && after = []) );
+      ( "a session whose programs the host writes runs each, shows the host what each did, and replays",
+        fun () ->
+          property "a session whose programs the host writes runs each, shows the host what each did, and replays" ~count:30
+            QCheck2.Gen.(list_size (int_range 1 12) bool)
+            (fun programs ->
+              let os = Os.granted (fresh ()) ~net:[] in
+              let sources =
+                List.mapi
+                  (fun index good ->
+                    match good with
+                    | true -> program "()" (Printf.sprintf "write \"f%d.txt\" \"%d\"" index index)
+                    | false -> program "()" "write 3")
+                  programs
+              in
+              let left = ref sources and seen = ref [] and asked = ref 0 in
+              let author previous =
+                seen := previous :: !seen;
+                match !left with
+                | source :: rest ->
+                    left := rest;
+                    Lwt.return (Driver.Program source)
+                | [] -> Lwt.return (Driver.Answer "Made.")
+              in
+              let world =
+                {
+                  (talking os "" (Handler.staged (Os.workspace os) Handler.Open)) with
+                  ask =
+                    (fun ~system:_ _ ->
+                      incr asked;
+                      Lwt.return (Error (`Llm (Llm.Transport "no model here"))));
+                }
+              in
+              let events = ref [] in
+              let report =
+                Lwt_main.run
+                  (Session.within ~author (unlimited os) world
+                     ~on:(fun event ->
+                       events := event :: !events;
+                       Lwt.return_unit)
+                     "Write the files.")
+              in
+              let log = logged (List.rev !events) in
+              let shown =
+                List.map
+                  (function
+                    | Driver.Begun -> `Begun | Rejected _ -> `Rejected | Returned text when holds "finished" text -> `Returned
+                    | Returned _ -> `Other)
+                  (List.rev !seen)
+              in
+              let replays = ref 0 in
+              let again, replayed =
+                let events = ref [] in
+                let report =
+                  Lwt_main.run
+                    (Session.within
+                       ~author:(fun _ ->
+                         incr replays;
+                         Lwt.return (Driver.Answer "Strayed."))
+                       (unlimited os) (Driver.replayed os log)
+                       ~on:(fun event ->
+                         events := event :: !events;
+                         Lwt.return_unit)
+                       "Write the files.")
+                in
+                (report, List.rev !events)
+              in
+              report.ending = Ok "Made." && !asked = 0
+              && shown = `Begun :: List.map (function true -> `Returned | false -> `Rejected) programs
+              && List.length (List.filter (function Driver.Committed (Ok _) -> true | _ -> false) log)
+                 = List.length (List.filter Fun.id programs)
+              && again.ending = report.ending && logged replayed = log && !replays = 0) );
+      ( "a root not made yet is bound, reads as missing, and is made by the first write",
+        fun () ->
+          property "a root not made yet is bound, reads as missing, and is made by the first write" ~count:20
+            QCheck2.Gen.(int_range 1 3)
+            (fun depth ->
+              let base, _ = walled () in
+              let inside = Filename.concat base in
+              let folder = inside (String.concat "/" (List.init depth (Printf.sprintf "new%d"))) in
+              let plain = Os.granted (inside "project") ~net:[] in
+              let os, shots = Result.get_ok (Os.binding "shots" folder plain) in
+              let os = Result.get_ok (Os.granting [ ("shots", handle (Under shots) [ Read; Write ]) ] os) in
+              let source =
+                program "String"
+                  "(readIn shots \"a/b.txt\" |> map (\\_ -> \"there\") |> onError (\\_ -> succeed \"missing\")) \
+                   |> andThen (\\first -> writeIn shots \"a/b.txt\" \"x\" |> andThen (\\_ -> readIn shots \"a/b.txt\") \
+                   |> map (\\again -> first ++ \"/\" ++ again))"
+              in
+              let report, events =
+                within (unlimited os)
+                  {
+                    (talking os source (Handler.staged (Os.workspace os) Handler.Open)) with
+                    commit = Tools.commit (Os.workspace os);
+                  }
+              in
+              report.ending = Ok "Done."
+              && List.mem (Driver.Ran "main finished with:\n\"missing/x\"") (logged events)
+              && In_channel.with_open_text (Filename.concat folder "a/b.txt") In_channel.input_all = "x"
+              && Result.is_error (Os.binding "inner" (inside "project/new/dir") plain)) );
       ( "a kill always settles a blocked receive in the journal",
         fun () ->
           property "a kill always settles a blocked receive in the journal" ~count:60

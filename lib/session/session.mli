@@ -28,6 +28,7 @@ type event = {
 
 val solve :
   ?resumed:Driver.event list ->
+  ?author:(Driver.previous -> Driver.authored Lwt.t) ->
   Driver.world ->
   on:(event -> unit Lwt.t) ->
   cancelled:unit Lwt.t ->
@@ -35,6 +36,12 @@ val solve :
   Driver.report Lwt.t
 
 val within :
-  ?resumed:Driver.event list -> Job.t -> Driver.world -> on:(event -> unit Lwt.t) -> string -> Driver.report Lwt.t
+  ?resumed:Driver.event list ->
+  ?author:(Driver.previous -> Driver.authored Lwt.t) ->
+  Job.t ->
+  Driver.world ->
+  on:(event -> unit Lwt.t) ->
+  string ->
+  Driver.report Lwt.t
 
 val forked : Driver.event list -> replies:int -> Driver.event list

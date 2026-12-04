@@ -18,7 +18,7 @@ type event = {
   happened : happened;
 }
 
-let driven job (world : Driver.world) ~skipped ~on ~cancelled task =
+let driven job (world : Driver.world) ?author ~skipped ~on ~cancelled task =
   let current = ref Main and count = ref 0 and step = ref None and spent = ref Llm.unused in
   let left = ref [] and logged = ref 0 in
   let nothing = { read = []; changed = [] } in
@@ -200,6 +200,7 @@ let driven job (world : Driver.world) ~skipped ~on ~cancelled task =
                 match Job.left job Steps with left when left >= 10_000_000 -> left | left -> left + 1);
             burnt = Job.charge job Steps;
           }
+        ?author:(Option.map (fun author previous -> stopping (fun () -> author previous)) author)
         watched ~on:observed task)
     (function
       | Lwt.Canceled -> (
@@ -233,15 +234,15 @@ let resuming resumed (world : Driver.world) =
       ({ world with recorded = kept }, List.length kept))
     resumed
 
-let solve ?resumed world ~on ~cancelled task =
+let solve ?resumed ?author world ~on ~cancelled task =
   let world, skipped = resuming resumed world in
   driven
     (Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept world.Driver.os Job.Quota.unlimited)
-    world ~skipped ~on ~cancelled task
+    world ?author ~skipped ~on ~cancelled task
 
-let within ?resumed job world ~on task =
+let within ?resumed ?author job world ~on task =
   let world, skipped = resuming resumed world in
-  driven job { world with os = Job.os job } ~skipped ~on ~cancelled:(fst (Lwt.wait ())) task
+  driven job { world with os = Job.os job } ?author ~skipped ~on ~cancelled:(fst (Lwt.wait ())) task
 
 let forked log ~replies =
   let rec kept seen = function

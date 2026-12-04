@@ -61,7 +61,10 @@ let explained = function
   | Killed reason -> reason
   | Crashed reason -> "The session failed: " ^ reason
 
-let solve ?(fuel = Run.unmetered) world ~on task =
+type previous = Begun | Rejected of string | Returned of string
+type authored = Program of string | Answer of string
+
+let solve ?(fuel = Run.unmetered) ?author world ~on task =
   let os = ref world.os in
   let queued pick = ref (List.filter_map pick world.recorded) in
   let next queue =
@@ -104,7 +107,8 @@ let solve ?(fuel = Run.unmetered) world ~on task =
     | None -> world.commit changes
   in
   let system =
-    String.concat "\n\n"
+    lazy
+    (String.concat "\n\n"
       ([
          "You are teagent, a coding agent. You act only by writing a program in Dartea, a \
           dialect of Elm. The harness typechecks it, runs it in the user's workspace, and \
@@ -125,7 +129,7 @@ let solve ?(fuel = Run.unmetered) world ~on task =
          "The examples below show the style only. Each solves a different task from yours; \
           write a new program for your task instead of copying one.";
        ]
-      @ List.map (fun example -> "An example program:\n\n```elm\n" ^ example ^ "```") Examples.all)
+      @ List.map (fun example -> "An example program:\n\n```elm\n" ^ example ^ "```") Examples.all))
   in
   let performed = ref [] in
   let watched =
@@ -333,7 +337,7 @@ let solve ?(fuel = Run.unmetered) world ~on task =
           | Unfillable reason -> dropped history reason
           | Reached hole ->
               let rec asked history round =
-                let* reply = ask ~system history in
+                let* reply = ask ~system:(Lazy.force system) history in
                 match reply with
                 | Error (`Llm problem) -> Lwt.return (Error (Llm_failed problem))
                 | Error `Silent -> Lwt.return (Error (Open_hole (Run.question hole)))
@@ -390,7 +394,7 @@ let solve ?(fuel = Run.unmetered) world ~on task =
     | true -> Lwt.return { ending = Error Too_many_programs; rounds = List.rev rounds }
     | false -> replied history rounds runs nudged 1 None
   and replied history rounds runs nudged round previous =
-    let* reply = ask ~system history in
+    let* reply = ask ~system:(Lazy.force system) history in
     match reply with
     | Error (`Llm problem) ->
         Lwt.return { ending = Error (Llm_failed problem); rounds = List.rev rounds }
@@ -491,7 +495,40 @@ let solve ?(fuel = Run.unmetered) world ~on task =
                 in
                 conversation (history @ [ { Llm.role = User; text = note } ]) (round :: rounds) runs nudged))
   in
-  let* report = conversation [ { Llm.role = User; text = task } ] [] [] `Not_nudged in
+  let rec written author previous rounds =
+    let* authored =
+      match next replies with
+      | Some text -> Lwt.return (Option.fold ~none:(Answer text) ~some:(fun source -> Program source) (program_in text))
+      | None -> author previous
+    in
+    match authored with
+    | Answer text ->
+        let+ () = on (Answered text) in
+        { ending = Ok text; rounds = List.rev rounds }
+    | Program source -> (
+        let* () = on (Wrote ("```elm\n" ^ source ^ "```\n")) in
+        match Run.compiled (Os.table !os) source with
+        | Error report ->
+            let* () = on (Refused report) in
+            written author (Rejected report) (1 :: rounds)
+        | Ok run -> (
+            let* result =
+              let* cleared = cleared run in
+              match cleared with
+              | Ok run -> executed [ { Llm.role = User; text = task } ] run
+              | Error refusal -> Lwt.return (Ok ([], refusal))
+            in
+            match result with
+            | Error stop -> Lwt.return { ending = Error stop; rounds = List.rev (1 :: rounds) }
+            | Ok (_, result) ->
+                let* () = on (Ran result) in
+                written author (Returned result) (1 :: rounds)))
+  in
+  let* report =
+    match author with
+    | None -> conversation [ { Llm.role = User; text = task } ] [] [] `Not_nudged
+    | Some author -> written author Begun []
+  in
   let+ () = match report.ending with Error stop -> on (Ended (explained stop)) | Ok _ -> Lwt.return_unit in
   report
 

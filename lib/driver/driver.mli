@@ -57,8 +57,26 @@ type world = {
   recorded : event list;  (** An earlier run of the session: it answers first, until this one strays. *)
 }
 
+(** What the host's last program did, for the host to write the next one. *)
+type previous =
+  | Begun  (** No program ran yet. *)
+  | Rejected of string  (** It did not compile: the compiler's report. *)
+  | Returned of string  (** It ran: what it returned, as the model would see it. *)
+
+(** What the host writes next. *)
+type authored =
+  | Program of string  (** The source of the next program. *)
+  | Answer of string  (** No program: the session ends with this answer. *)
+
 val explained : stop -> string
-val solve : ?fuel:Run.fuel -> world -> on:(event -> unit Lwt.t) -> string -> report Lwt.t
+
+val solve :
+  ?fuel:Run.fuel ->
+  ?author:(previous -> authored Lwt.t) ->
+  world ->
+  on:(event -> unit Lwt.t) ->
+  string ->
+  report Lwt.t
 val replayed : Os.t -> event list -> world
 val undone : event list -> Tools.change list
 val event_to_json : event -> Yojson.Safe.t

@@ -384,6 +384,45 @@ let () =
                ("post: a request went out without consent, or the replay sent it again\n"
                ^ ran declined ^ "\n" ^ ran agreed ^ "\n"
                ^ String.concat "; " !requests));
+        (requests := [];
+         let url = Printf.sprintf "http://127.0.0.1:%d/widget" port in
+         let fetched hosts name argument = Lwt_main.run (Device.fetched ~hosts ~name argument) in
+         let reached = ref [] in
+         let ceiled =
+           Handler.ceiled [ Handler.Ceiling.Hosts [ "127.0.0.1"; "*.example.org" ] ] ~class_of:(fun _ -> Value.Pure)
+             {
+               perform =
+                 (fun tool _ state ->
+                   reached := tool :: !reached;
+                   Lwt.return (Handler.Performed (Ok Value.V_unit, state)));
+             }
+         in
+         let through name argument =
+           match Lwt_main.run (ceiled.perform (Call { name; argument }) [] ()) with
+           | Handler.Performed (Ok _, ()) -> `Through
+           | Performed (Error _, ()) -> `Refused
+           | Blocked | Exhausted -> `Stopped
+         in
+         match
+           ( fetched [ "127.0.0.1" ] "fetch.get" (V_string url),
+             fetched [ "example.org" ] "fetch.get" (V_string url),
+             fetched [ "127.0.0.1" ] "fetch.post" (V_record [ ("body", V_string "b"); ("url", V_string url) ]),
+             !requests,
+             ( through "fetch.get" (V_string url),
+               through "fetch.get" (V_string "https://api.example.org/a"),
+               through "fetch.get" (V_string "https://example.org.evil.com/a"),
+               through "fetch.post" (V_record [ ("body", V_string "b"); ("url", V_string "http://10.0.0.1/") ]),
+               through "jira.search" (V_string "x") ),
+             List.length !reached )
+         with
+         | ( Ok (V_record [ ("body", V_string "hello"); ("status", V_number 200.) ]),
+             Error (V_constr { constructor = { name = "NotGranted"; _ }; _ }),
+             Ok (V_record [ ("body", V_string "hello"); _ ]),
+             [ "POST /widget HTTP/1.1"; "GET /widget HTTP/1.1" ],
+             (`Through, `Through, `Refused, `Refused, `Refused),
+             2 ) ->
+             None
+         | _ -> Some ("fetch: a program reached a host outside its list, or missed one on it: " ^ String.concat "; " !requests));
         (match (fetching ~net:[ "127.0.0.1" ], fetching ~net:[]) with
         | ( ( report,
               ([ Wrote _; Performed { tool = Call { name = "fetch.get"; _ }; _ }; Ran fetched; Answered _ ]

@@ -44,6 +44,14 @@ driver the table does not have, or calls a tool it dropped, does not compile. `L
 what the compiled calls can do, `Reads`, `Sends`, `Changes` or `Asks` (`Person.ask`, with
 `Device.Person` plugged), so a host can ask the person before it runs anything.
 
+A program with `Device.Fetch` plugged reaches the network through `Fetch.get` and `Fetch.post`.
+The host answers them with `Device.fetched ~hosts ~name argument`, which reaches only the hosts
+listed (`api.example.org`, or `*.example.org` for every name under it), never follows a redirect,
+and answers `NotGranted` for any other host before a byte goes out. In a manifest's ceiling,
+`Handler.Ceiling.Hosts hosts` grants those two calls to those hosts alone, so a call elsewhere is
+refused before the person is asked; the host passes the same list to both. What `fetch` answers
+is text from outside (R-T142).
+
 A host adds its own calls, such as actions through its integrations, with a module it writes:
 
 ```ocaml

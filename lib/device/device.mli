@@ -33,6 +33,7 @@ val class_of : t list -> name:string -> Value.t -> Value.class_
 val hosted : name:string -> source:string -> calls:(string * Value.class_) list -> (t, string) result
 val refused : name:string -> string -> Value.t
 val unreachable : name:string -> string -> Value.t
+val fetched : hosts:string list -> name:string -> Value.t -> (Value.t, Value.t) result Lwt.t
 val perform : Tools.t -> name:string -> Value.t -> (Value.t, Value.t) result Lwt.t
 val searched : Api.t list -> string -> string
 val judged :

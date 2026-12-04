@@ -184,13 +184,15 @@ let mounted workspace (inside : Path.t) =
           | true, (None | Some Scratch), _ | true, Some Readonly, Hidden -> Some mount)
         None workspace.limits.mounts
 
-let granted workspace host =
+let granted hosts host =
   List.find_opt
     (fun entry ->
       String.equal entry host
       || String.starts_with ~prefix:"*." entry
          && String.ends_with ~suffix:(String.sub entry 1 (String.length entry - 1)) host)
-    workspace.limits.net
+    hosts
+
+let hosts workspace = workspace.limits.net
 let limited limits workspace = { workspace with limits }
 let apis workspace = workspace.limits.apis
 let api workspace name = List.find_opt (fun api -> String.equal (Api.name api) name) workspace.limits.apis
@@ -1112,7 +1114,7 @@ let contained workspace staged command =
                               match destination with
                               | None -> answered "400 Bad Request"
                               | Some (host, port, way) -> (
-                                  match granted workspace host with
+                                  match granted workspace.limits.net host with
                                   | None ->
                                       connections := (host, port, `Blocked) :: !connections;
                                       answered "403 Forbidden"
@@ -1441,7 +1443,7 @@ let transferred url headers configured =
           | exception Curl.CurlException (_, _, reason) -> Error (`Unreachable reason)))
     ()
 
-let fetch workspace request url =
+let aimed ~hosts url =
   let authority =
     List.find_map
       (fun scheme ->
@@ -1459,9 +1461,8 @@ let fetch workspace request url =
       [ "http://"; "https://" ]
   in
   match authority with
-  | None -> Lwt.return (Error (`Unreachable ("not an http or https URL: " ^ url)))
-  | Some authority when String.contains authority '@' ->
-      Lwt.return (Error (`Unreachable ("a URL with a user in it: " ^ url)))
+  | None -> Error (`Unreachable ("not an http or https URL: " ^ url))
+  | Some authority when String.contains authority '@' -> Error (`Unreachable ("a URL with a user in it: " ^ url))
   | Some authority -> (
       let host =
         String.lowercase_ascii
@@ -1469,16 +1470,19 @@ let fetch workspace request url =
              ~some:(fun at -> String.sub authority 0 at)
              (String.index_opt authority ':'))
       in
-      match granted workspace host with
-      | None -> Lwt.return (Error (`Not_granted host))
-      | Some _ ->
-          transferred url [] (fun handle ->
-              match request with
-              | Get -> ()
-              | Post body ->
-                  Curl.set_post handle true;
-                  Curl.set_postfields handle body;
-                  Curl.set_postfieldsize handle (String.length body)))
+      match granted hosts host with None -> Error (`Not_granted host) | Some _ -> Ok host)
+
+let fetch ~hosts request url =
+  match aimed ~hosts url with
+  | Error _ as refused -> Lwt.return refused
+  | Ok _ ->
+      transferred url [] (fun handle ->
+          match request with
+          | Get -> ()
+          | Post body ->
+              Curl.set_post handle true;
+              Curl.set_postfields handle body;
+              Curl.set_postfieldsize handle (String.length body))
 
 let requested api meth ~target ~body =
   let secret variable header =

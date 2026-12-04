@@ -117,8 +117,11 @@ val requested :
   body:string option ->
   (fetched, [> `Unset of string | `Unreachable of string ]) result Lwt.t
 
+val hosts : t -> string list
+val aimed : hosts:string list -> string -> (string, [> `Not_granted of string | `Unreachable of string ]) result
+
 val fetch :
-  t ->
+  hosts:string list ->
   request ->
   string ->
   (fetched, [> `Not_granted of string | `Unreachable of string ]) result Lwt.t

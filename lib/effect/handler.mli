@@ -98,6 +98,8 @@ module Ceiling : sig
     | Call of string  (** One call by its full name, such as [jira.getJiraIssue]. *)
     | Files of access  (** [read] and [grep]; with [Acts], [write] and [edit] too. *)
     | Commands  (** [shell]. *)
+    | Hosts of string list
+        (** [fetch.get] and [fetch.post] to these hosts, a [*.] entry covering the names under it. *)
 end
 
 val ceiled : Ceiling.grant list -> class_of:(Value.tool -> Value.class_) -> 'state t -> 'state t

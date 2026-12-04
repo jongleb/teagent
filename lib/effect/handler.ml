@@ -586,7 +586,12 @@ let refusal (tool : Value.tool) reason : (Value.t, Value.t) result option =
 
 module Ceiling = struct
   type access = Reads | Acts
-  type grant = Module of { name : string; access : access } | Call of string | Files of access | Commands
+  type grant =
+    | Module of { name : string; access : access }
+    | Call of string
+    | Files of access
+    | Commands
+    | Hosts of string list
 end
 
 let ceiled grants ~class_of inner =
@@ -600,7 +605,10 @@ let ceiled grants ~class_of inner =
         | Module { name = prefix; access = Reads }, Call { name; _ }, Value.Pure ->
             String.starts_with ~prefix:(prefix ^ ".") name
         | Files _, (Read _ | Grep _), _ | Files Acts, (Write _ | Edit _), _ | Commands, Shell _, _ -> true
-        | (Call _ | Module _ | Files _ | Commands), _, _ -> false)
+        | Hosts hosts, Call { name = "fetch.get"; argument = V_string url }, _
+        | Hosts hosts, Call { name = "fetch.post"; argument = V_record [ ("body", _); ("url", V_string url) ] }, _ ->
+            Result.is_ok (Tools.aimed ~hosts url)
+        | (Call _ | Module _ | Files _ | Commands | Hosts _), _, _ -> false)
       grants
   in
   {

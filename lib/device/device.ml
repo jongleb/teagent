@@ -191,22 +191,26 @@ let searched apis query =
              the value named after the call with Options at the end, which sets every option \
              to Nothing.")
 
-let perform workspace ~name argument =
+let fetched ~hosts ~name argument =
   let fetched request url =
     Lwt.map
       (function
         | Ok ({ status; body } : Tools.fetched) ->
             Ok (Value.V_record [ ("body", V_string body); ("status", V_number (Float.of_int status)) ])
         | Error (`Not_granted host) ->
-            Error (failed "Fetch" "NotGranted" (host ^ " is not among the hosts granted with --net"))
+            Error (failed "Fetch" "NotGranted" (host ^ " is not among the hosts this program may reach"))
         | Error (`Unreachable reason) -> Error (failed "Fetch" "Unreachable" reason))
-      (Tools.fetch workspace request url)
+      (Tools.fetch ~hosts request url)
   in
   match (name, argument) with
-  | "catalog.search", Value.V_string words -> Lwt.return (Ok (Value.V_string (searched (Tools.apis workspace) words)))
   | "fetch.get", Value.V_string url -> fetched Tools.Get url
-  | "fetch.post", Value.V_record [ ("body", V_string body); ("url", V_string url) ] ->
-      fetched (Tools.Post body) url
+  | "fetch.post", Value.V_record [ ("body", V_string body); ("url", V_string url) ] -> fetched (Tools.Post body) url
+  | _ -> Lwt.return (Error (failed "Fetch" "Unreachable" ("not a fetch call: " ^ name ^ " " ^ Value.to_elm argument)))
+
+let perform workspace ~name argument =
+  match (name, argument) with
+  | "catalog.search", Value.V_string words -> Lwt.return (Ok (Value.V_string (searched (Tools.apis workspace) words)))
+  | ("fetch.get" | "fetch.post"), _ -> fetched ~hosts:(Tools.hosts workspace) ~name argument
   | "person.ask", _ -> Lwt.return (Error (failed "Person" "Unanswered" "nobody here answers questions"))
   | "model.judge", _ ->
       Lwt.return

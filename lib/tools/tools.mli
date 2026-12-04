@@ -40,11 +40,17 @@ type limits = {
   apis : Api.t list;  (** HTTP APIs programs call with types; each is its own grant. *)
 }
 
-(** A directory outside the project that the host binds under a name; paths in it are [/name/...]. *)
+(** Files outside the project that the host binds under a name, a directory or a server; paths in it are [/name/...]. *)
 module Root : sig
-  type t = private { name : string; directory : string }
+  (** What a root's files are. *)
+  type backing =
+    | Directory of string  (** A directory of the machine. *)
+    | Served of (Scheme.request -> Scheme.response Lwt.t)  (** A server that answers the scheme of the root's name. *)
+
+  type t = private { name : string; backing : backing }
 
   val path : t -> Path.t
+  val same : t -> t -> bool
 end
 
 (** A path of the host's own state that no tool reaches, but for the paths under it in [except]. *)
@@ -52,6 +58,7 @@ type withheld = { path : Path.t; except : Path.t list  (** Each relative to [pat
 
 val at : string -> t
 val rooted : t -> name:string -> string -> (Root.t, string) result
+val served : t -> name:string -> (Scheme.request -> Scheme.response Lwt.t) -> (Root.t, string) result
 val binding : Root.t list -> t -> t
 val withholding : withheld list -> t -> t
 val limited : limits -> t -> t

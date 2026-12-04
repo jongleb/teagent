@@ -82,9 +82,18 @@ type limits = {
   apis : Api.t list;
 }
 module Root = struct
-  type t = { name : string; directory : string }
+  type backing = Directory of string | Served of (Scheme.request -> Scheme.response Lwt.t)
+  type t = { name : string; backing : backing }
 
   let path root = "/" ^ root.name
+
+  let same one other =
+    String.equal one.name other.name
+    &&
+    match (one.backing, other.backing) with
+    | Directory one, Directory other -> String.equal one other
+    | Served one, Served other -> one == other
+    | Directory _, Served _ | Served _, Directory _ -> false
 end
 
 type withheld = { path : Path.t; except : Path.t list }
@@ -101,14 +110,27 @@ let at root =
     withheld = [];
   }
 
+let directories workspace =
+  List.filter_map
+    (fun (root : Root.t) -> match root.backing with Directory directory -> Some directory | Served _ -> None)
+    workspace.roots
+
+let named workspace name =
+  match (place ("/" ^ name), List.exists (fun (root : Root.t) -> String.equal root.name name) workspace.roots) with
+  | `Project, _ -> Error (name ^ " is not a name for a root: write it as lowerCamelCase")
+  | `Root _, true -> Error ("two roots are called " ^ name)
+  | `Root _, false -> Ok name
+
+let served workspace ~name answer =
+  Result.map (fun name -> { Root.name; backing = Served answer }) (named workspace name)
+
 let rooted workspace ~name directory =
   let apart one other =
     not (String.equal one other || String.starts_with ~prefix:(one ^ "/") other || String.starts_with ~prefix:(other ^ "/") one)
   in
-  match (place ("/" ^ name), List.exists (fun (root : Root.t) -> String.equal root.name name) workspace.roots) with
-  | `Project, _ -> Error (name ^ " is not a name for a root: write it as lowerCamelCase")
-  | `Root _, true -> Error ("two roots are called " ^ name)
-  | `Root _, false -> (
+  match named workspace name with
+  | Error _ as refused -> refused
+  | Ok name -> (
       let rec real directory =
         match Unix.realpath directory with
         | real when Sys.is_directory real -> Ok real
@@ -123,8 +145,8 @@ let rooted workspace ~name directory =
       match (real directory, Unix.realpath workspace.root) with
       | Error _ as refused, _ -> refused
       | Ok real, project
-        when List.for_all (apart real) (project :: List.map (fun (root : Root.t) -> root.directory) workspace.roots) ->
-          Ok { Root.name; directory = real }
+        when List.for_all (apart real) (project :: directories workspace) ->
+          Ok { Root.name; backing = Directory real }
       | Ok _, _ -> Error (directory ^ " overlaps the project or another root"))
 
 let binding roots workspace = { workspace with roots }
@@ -181,9 +203,10 @@ let located workspace access (path : Path.t) =
   let base, prefix, parts =
     match (place path, String.split_on_char '/' path) with
     | `Root name, _ :: _ :: parts ->
-        ( Option.map
-            (fun (root : Root.t) -> `Root root.directory)
-            (List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots),
+        ( Option.bind
+            (List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots)
+            (fun (root : Root.t) ->
+              match root.backing with Directory directory -> Some (`Root directory) | Served _ -> None),
           "/" ^ name ^ "/",
           parts )
     | `Root _, ([] | [ _ ]) | `Project, _ -> (Some (`Project workspace.root), "", String.split_on_char '/' path)
@@ -235,7 +258,45 @@ let failed path = function
       `Tools (Conflict (path ^ ": " ^ Unix.error_message problem))
   | problem -> `Tools (Conflict (path ^ ": " ^ Printexc.to_string problem))
 
+let serving workspace access (path : Path.t) =
+  match (place path, String.split_on_char '/' path) with
+  | `Root name, _ :: _ :: parts ->
+      Option.bind
+        (List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots)
+        (fun (root : Root.t) ->
+          match (root.backing, access, mounted workspace path) with
+          | Directory _, _, _ -> None
+          | Served _, _, Some Hidden | Served _, `Writing, Some (Readonly | Scratch) ->
+              Some (Error (`Tools (Denied (path :> string))))
+          | Served answer, `Reading, (None | Some (Readonly | Scratch)) | Served answer, `Writing, None ->
+              Some (Ok (answer, String.concat "/" parts)))
+  | `Root _, ([] | [ _ ]) | `Project, _ -> None
+
+let asked path answer request =
+  Lwt.map
+    (function
+      | Scheme.Refused why -> Error (`Tools (Denied ((path :> string) ^ ": " ^ why)))
+      | Missing _ -> Error (`Tools (Not_found (path :> string)))
+      | (Listing _ | Contents _ | Done) as answered -> Ok answered)
+    (Lwt.catch
+       (fun () -> answer request)
+       (function
+         | Lwt.Canceled as stop -> Lwt.reraise stop
+         | problem -> Lwt.return (Scheme.Refused ("the server failed: " ^ Printexc.to_string problem))))
+
+let unexpected path = Error (`Tools (Conflict ((path :> string) ^ ": the server answered something else")))
+
 let read workspace (path : Path.t) =
+  match serving workspace `Reading path with
+  | Some (Error _ as denied) -> Lwt.return denied
+  | Some (Ok (answer, inside)) ->
+      Lwt.map
+        (function
+          | Ok (Scheme.Contents text) -> Ok text
+          | Ok (Listing _ | Done | Missing _ | Refused _) -> unexpected path
+          | Error _ as failed -> failed)
+        (asked path answer (Read inside))
+  | None ->
   match located workspace `Reading path with
   | Error _ as denied -> Lwt.return denied
   | Ok (_, file) ->
@@ -266,6 +327,16 @@ let stored shown file content =
     (fun problem -> Lwt.return (Error (failed shown problem)))
 
 let write workspace (path : Path.t) content =
+  match serving workspace `Writing path with
+  | Some (Error _ as denied) -> Lwt.return denied
+  | Some (Ok (answer, inside)) ->
+      Lwt.map
+        (function
+          | Ok Scheme.Done -> Ok ()
+          | Ok (Listing _ | Contents _ | Missing _ | Refused _) -> unexpected path
+          | Error _ as failed -> failed)
+        (asked path answer (Write { path = inside; text = content }))
+  | None ->
   match located workspace `Writing path with
   | Error _ as denied -> Lwt.return denied
   | Ok (_, file) -> stored (path :> string) file content
@@ -293,6 +364,16 @@ let placed workspace change =
   match change.after with
   | Some text -> write workspace change.path text
   | None -> (
+      match serving workspace `Writing change.path with
+      | Some (Error _ as denied) -> Lwt.return denied
+      | Some (Ok (answer, inside)) ->
+          Lwt.map
+            (function
+              | Ok Scheme.Done | Error (`Tools (Not_found _)) -> Ok ()
+              | Ok (Listing _ | Contents _ | Missing _ | Refused _) -> unexpected change.path
+              | Error _ as failed -> failed)
+            (asked change.path answer (Remove inside))
+      | None ->
       match located workspace `Writing change.path with
       | Error _ as denied -> Lwt.return denied
       | Ok (root, file) ->
@@ -483,16 +564,38 @@ let rec walked root relative =
 let grep workspace ~pattern ~glob =
   let* candidates =
     match place glob with
-    | `Project -> walked workspace.root ""
+    | `Project -> Lwt.map (List.map fst) (walked workspace.root "")
     | `Root name ->
         Option.fold ~none:(Lwt.return [])
           ~some:(fun (root : Root.t) ->
-            Lwt.map (List.map (fun (path, stats) -> ("/" ^ name ^ "/" ^ path, stats))) (walked root.directory ""))
+            match root.backing with
+            | Directory directory ->
+                Lwt.map (List.map (fun (path, _) -> "/" ^ name ^ "/" ^ path)) (walked directory "")
+            | Served answer ->
+                let rec listed folder =
+                  let* answered =
+                    Lwt.catch (fun () -> answer (Scheme.List folder)) (function
+                      | Lwt.Canceled as stop -> Lwt.reraise stop
+                      | _ -> Lwt.return (Scheme.Missing folder))
+                  in
+                  match answered with
+                  | Listing entries ->
+                      Lwt.map List.concat
+                        (Lwt_list.map_s
+                           (fun (entry : Scheme.entry) ->
+                             let path = match folder with "" -> entry.name | _ -> folder ^ "/" ^ entry.name in
+                             match entry.kind with
+                             | File -> Lwt.return [ "/" ^ name ^ "/" ^ path ]
+                             | Folder -> listed path)
+                           entries)
+                  | Contents _ | Done | Missing _ | Refused _ -> Lwt.return []
+                in
+                listed "")
           (List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots)
   in
   Lwt.map List.concat
     (Lwt_list.map_s
-       (fun (path, _) ->
+       (fun path ->
          let+ text = read workspace path in
          Result.fold ~ok:(search ~pattern ~glob ~path) ~error:(fun _ -> []) text)
        candidates)
@@ -672,7 +775,7 @@ let contained workspace staged command =
       let secrets =
         existing
           (workspace.root
-          :: List.map (fun (root : Root.t) -> root.directory) workspace.roots
+          :: directories workspace
           @ home
                [ ".ssh"; ".aws"; ".gnupg"; ".netrc"; ".config/gh"; ".docker"; ".kube";
                  ".git-credentials"; ".npmrc"; ".pypirc"; ".teagent"; ".claude"; ".codex";
@@ -1265,10 +1368,14 @@ let commit workspace changes =
     Lwt_list.filter_map_s
       (fun change ->
         let+ now =
-          Result.fold
-            ~ok:(fun _ -> read workspace change.path)
-            ~error:(fun denied -> Lwt.return (Error denied))
-            (located workspace `Writing change.path)
+          match serving workspace `Writing change.path with
+          | Some (Error denied) -> Lwt.return (Error denied)
+          | Some (Ok _) -> read workspace change.path
+          | None ->
+              Result.fold
+                ~ok:(fun _ -> read workspace change.path)
+                ~error:(fun denied -> Lwt.return (Error denied))
+                (located workspace `Writing change.path)
         in
         match (now, change.before) with
         | Ok text, _ when Option.equal String.equal (Some text) change.after -> None

@@ -204,3 +204,33 @@ module Model = struct
     | Error (`Llm problem) -> Lwt.return (Error (`Llm problem))
     | Error (`Killed _ | `Exhausted _) -> Lwt.fail Lwt.Canceled
 end
+
+module Program = struct
+  type t = { program : Interp.t; job : Job.t; mutable server : Live.Server.t }
+
+  let started program server job =
+    Result.map (fun server -> { program; job; server }) (Live.Server.started program server)
+
+  let scheme served = Live.Server.scheme served.server
+
+  let answered served request =
+    match Lwt.state (Job.ended served.job) with
+    | Return ending -> Lwt.return (Scheme.Refused ("the server stopped: " ^ Job.explained ending))
+    | Sleep | Fail _ ->
+        let before = Interp.used served.program in
+        let outcome = Live.Server.answered served.server request in
+        Job.charge served.job Steps (Interp.used served.program - before);
+        Lwt.return
+          (match outcome with
+          | Ok (response, server) ->
+              served.server <- server;
+              response
+          | Error problem ->
+              Scheme.Refused
+                ("the server failed: "
+                ^
+                match problem with
+                | `Interp Interp.Budget_exhausted -> "it ran out of steps"
+                | `Interp (Crashed reason | Stuck reason | Too_large reason) | `Live reason -> reason
+                | `Undeclared (global : Value.global) -> global.module_name ^ "." ^ global.name ^ " is not declared"))
+end

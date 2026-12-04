@@ -306,6 +306,22 @@ since a program can build the changes it merges. An OS that binds no root sees n
 the check lets every path through, and a path starting with `/` is refused further down as
 before.
 
+### Served roots
+
+A root can be a server instead of a directory: `Os.serving "scratch" answer os` gives the OS and
+the path `/scratch`, where `answer : Scheme.request -> Scheme.response Lwt.t` answers the scheme
+protocol (`docs/live.md`, "Servers of a scheme"), and a program's server is mounted with
+`Server.Program.answered`. To the kernel it is a root like any other: only a handle on
+`Under /scratch` reaches it, with the rights the handle holds, an ambient `read "/scratch/a"` is
+`Denied`, mounts such as `Hidden` on `/scratch/private` hold, and every call through it is
+journaled as the plain call it became. `Tools.read` asks `Read`, `Tools.grep` walks `List` from
+the root, and a write or an edit is staged in the overlay like any other: the server sees it only
+when the person approves the diff and `Tools.commit` asks `Write` or `Remove`, after checking with
+`Read` that the file is still what the overlay started from. `Missing` is a missing file,
+`Refused why` is `Denied` with the reason, and a server that raises is refused the same way. A
+contained shell does not see a served root, as it sees no root. A property test checks that a
+served root reads, writes, removes and greps like the folder its program keeps.
+
 ### Jobs
 
 A job (`Job.t`) is a node of a tree: an OS, a quota of steps, tokens, seconds and shell commands,
@@ -534,7 +550,8 @@ stamped again from the calls on replay, so a resumed session asks the same way.
 - **Ports, after channels.** There is no seL4 revocation tree: a handle goes away by `close`
   (not built) or by killing its job. Killing a child from a program comes with ports, through a
   handle on an object `Process` with the right `kill`.
-- **R-T166, servers the host writes.** The model, the person and fetch are built (above).
+- **R-T166, servers the host writes.** The model, the person and fetch are built (above), and a
+  program's `Scheme.server` is served and mounted as a root (above).
   `Device.Hosted` already pairs an OCaml handler with an Elm module; it goes behind an object
   `Server name` with the right `call` the same way: the module's functions take `Handle Server {
   r | call : Call }` and go through `through` like `readIn`. The APIs are next; after them

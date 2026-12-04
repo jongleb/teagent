@@ -19,3 +19,12 @@ val updated : t -> Value.t -> (t * Value.task list, [> error ]) result
 val listening : t -> (listening list, [> error ]) result
 val message : t -> view:Value.t -> Wire.step list -> Value.t list -> (Value.t, [> error ]) result
 val powers : devices:Device.t list -> Lang.t list -> (Lang.call * power) list
+
+(** A program that answers a scheme ([Scheme.server]): its model now, and its [answer]. *)
+module Server : sig
+  type t
+
+  val started : Interp.t -> Value.global -> (t, [> error ]) result
+  val scheme : t -> string
+  val answered : t -> Scheme.request -> (Scheme.response * t, [> error ]) result
+end

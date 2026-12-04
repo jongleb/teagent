@@ -21,3 +21,13 @@ module Model : sig
 
   val asking : t -> Job.t -> system:string -> Llm.message list -> (Llm.reply, [> `Llm of Llm.error ]) result Lwt.t
 end
+
+(** A scheme the host serves with a program's [Scheme.server]: its model kept between requests, each
+    request's steps charged to a job, and nothing answered once the job ends. *)
+module Program : sig
+  type t
+
+  val started : Interp.t -> Value.global -> Job.t -> (t, [> Live.error ]) result
+  val scheme : t -> string
+  val answered : t -> Scheme.request -> Scheme.response Lwt.t
+end

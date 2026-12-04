@@ -115,3 +115,32 @@ back unchanged. `pointer` is the `Wire` path from the canvas to its handler: the
 with `Canvas.pointer Down ~x ~y` as the argument, and `Live.message` turns it into the message.
 Shaders and meshes are part of the view, so they count against the program's space (R-T141): a
 view whose meshes outgrow it fails with `Too_large` before the host sees it.
+
+## Servers of a scheme
+
+A long-lived program can serve a scheme (`recipes:`, `scratch:`, later `s3:`) with the `Scheme`
+module, as an ordinary value:
+
+```elm
+server : Scheme.Server Files Never
+server =
+    Scheme.server { scheme = "scratch", init = Dict.empty, answer = answer }
+
+
+answer : Scheme.Request -> Files -> ( Scheme.Response, Files, Cmd Never )
+```
+
+A request names a path under the scheme, `""` for its root: `List folder`, `Read path`,
+`Write path text` (the file's whole text) and `Remove path`. The answer is `Listing entries`
+(each `{ name, kind = File | Folder, size }`), `Contents text`, `Done`, `Missing path` or
+`Refused why`, the next model, and commands. `Scheme.Server` is built only with `Scheme.server`,
+so it can grow fields without breaking a program that serves one. A server's commands are not run
+yet: an answer with any is refused, and running them under the program's ceiling and journal,
+as a view's are, is what an S3 or SQLite server will need.
+
+On the host, `Live.Server.started program server` reads the value and `Live.Server.answered`
+answers one request, giving the server with its next model. `Server.Program.started program
+server job` keeps that model between requests, charges each request's steps to the job (the
+program's own budget, `Each n`, bounds one request) and answers `Refused` once the job ends or
+when the program fails, saying why. `Os.serving name (Server.Program.answered served) os` mounts
+it as the root `/name` (R-T168): see `docs/micro-os.md`, "Served roots".

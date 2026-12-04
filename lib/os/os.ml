@@ -371,14 +371,17 @@ let moved directory os =
   match Unix.realpath directory with
   | exception Unix.Unix_error _ -> Error ("there is no directory " ^ directory)
   | real when not (Sys.is_directory real) -> Error (directory ^ " is not a directory")
-  | real when List.for_all (fun (root : Tools.Root.t) -> apart real root.directory) os.roots ->
+  | real
+    when List.for_all
+           (fun (root : Tools.Root.t) ->
+             match root.backing with Directory directory -> apart real directory | Served _ -> true)
+           os.roots ->
       Ok { os with root = real; home = Moved os.root }
   | _ -> Error (directory ^ " overlaps a root the OS binds")
 
-let binding name directory os =
-  Result.map
-    (fun root -> ({ os with roots = os.roots @ [ root ] }, Tools.Root.path root))
-    (Tools.rooted (workspace os) ~name directory)
+let bound os root = ({ os with roots = os.roots @ [ root ] }, Tools.Root.path root)
+let binding name directory os = Result.map (bound os) (Tools.rooted (workspace os) ~name directory)
+let serving name answer os = Result.map (bound os) (Tools.served (workspace os) ~name answer)
 
 let table os =
   let missing =
@@ -553,7 +556,7 @@ let within ~parent os =
          with
         | [] -> None
         | names -> Some ("it holds handles wider than the parent's: " ^ String.concat ", " names));
-        (match List.filter (fun root -> not (List.mem root parent.roots)) os.roots with
+        (match List.filter (fun root -> not (List.exists (Tools.Root.same root) parent.roots)) os.roots with
         | [] -> None
         | extra ->
             Some

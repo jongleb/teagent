@@ -44,25 +44,24 @@ let task_of program what (held : Value.t) =
       | V_task task -> Ok task
       | other -> Error (`Live (what ^ " does not hold a task: " ^ Value.to_elm other)))
 
+let rec commanded program (command : Value.t) =
+  match plain command with
+  | V_constr { constructor = { module_name = "Platform.Cmd"; name = "None" }; arguments = [] } -> Ok []
+  | V_constr { constructor = { module_name = "Platform.Cmd"; name = "Batch" }; arguments = [ batch ] } -> (
+      match plain batch with
+      | V_list commands ->
+          List.fold_left
+            (fun found command ->
+              Result.bind found (fun found -> Result.map (fun more -> found @ more) (commanded program command)))
+            (Ok []) commands
+      | other -> Error (`Live ("a Cmd.batch of " ^ Value.to_elm other)))
+  | V_constr { constructor = { module_name = "Platform.Cmd"; name = "Perform" }; arguments = [ held ] } ->
+      Result.map (fun task -> [ task ]) (task_of program "a command" held)
+  | other -> Error (`Live ("not a Cmd: " ^ Value.to_elm other))
+
 let moved program (pair : Value.t) =
-  let rec commands (command : Value.t) =
-    match plain command with
-    | V_constr { constructor = { module_name = "Platform.Cmd"; name = "None" }; arguments = [] } -> Ok []
-    | V_constr { constructor = { module_name = "Platform.Cmd"; name = "Batch" }; arguments = [ batch ] } -> (
-        match plain batch with
-        | V_list commands_in ->
-            List.fold_left
-              (fun found command ->
-                Result.bind found (fun found ->
-                    Result.map (fun more -> found @ more) (commands command)))
-              (Ok []) commands_in
-        | other -> Error (`Live ("a Cmd.batch of " ^ Value.to_elm other)))
-    | V_constr { constructor = { module_name = "Platform.Cmd"; name = "Perform" }; arguments = [ held ] } ->
-        Result.map (fun task -> [ task ]) (task_of program "a command" held)
-    | other -> Error (`Live ("not a Cmd: " ^ Value.to_elm other))
-  in
   match plain pair with
-  | V_tuple [ model; command ] -> Result.map (fun tasks -> (model, tasks)) (commands command)
+  | V_tuple [ model; command ] -> Result.map (fun tasks -> (model, tasks)) (commanded program command)
   | other -> Error (`Live ("not a ( model, Cmd msg ) pair: " ^ Value.to_elm other))
 
 let traced name program run =
@@ -178,3 +177,77 @@ let powers ~devices modules =
             | None, _ -> Changes)
         | Computed -> Changes ))
     (Lang.calls modules)
+
+module Server = struct
+  type t = { program : Interp.t; scheme : string; model : Value.t; answer : Value.closure }
+
+  let started program (server : Value.global) =
+    Result.bind (Interp.lookup program server) (fun value ->
+        match plain value with
+        | V_constr { constructor = { module_name = "Scheme"; name = "Server" }; arguments = [ fields ] } -> (
+            match plain fields with
+            | V_record [ ("answer", answer); ("init", model); ("scheme", scheme) ] -> (
+                match plain scheme with
+                | V_string scheme ->
+                    Result.map (fun answer -> { program; scheme; model; answer }) (function_of "answer" answer)
+                | other -> Error (`Live ("the scheme of a server is not text: " ^ Value.to_elm other)))
+            | other -> Error (`Live ("not the fields of a Scheme.server: " ^ Value.to_elm other)))
+        | other ->
+            Error (`Live (server.module_name ^ "." ^ server.name ^ " is not a Scheme.server: " ^ Value.to_elm other)))
+
+  let scheme server = server.scheme
+
+  let answered server (request : Scheme.request) =
+    let made name arguments : Value.t = V_constr { constructor = { module_name = "Scheme"; name }; arguments } in
+    let asked =
+      match request with
+      | List path -> made "List" [ V_string path ]
+      | Read path -> made "Read" [ V_string path ]
+      | Write { path; text } -> made "Write" [ V_string path; V_string text ]
+      | Remove path -> made "Remove" [ V_string path ]
+    in
+    let text what value =
+      match plain value with V_string text -> Ok text | other -> Error (`Live (what ^ " is not text: " ^ Value.to_elm other))
+    in
+    let entry value =
+      match plain value with
+      | V_record [ ("kind", kind); ("name", name); ("size", size) ] -> (
+          match (plain kind, plain size) with
+          | V_constr { constructor = { module_name = "Scheme"; name = ("File" | "Folder") as kind }; arguments = [] }, V_number size
+            when Float.is_integer size && size >= 0. ->
+              Result.map
+                (fun name : Scheme.entry ->
+                  { name; kind = (match kind with "File" -> File | _ -> Folder); size = Float.to_int size })
+                (text "the name of an entry" name)
+          | _ -> Error (`Live ("not an entry: " ^ Value.to_elm value)))
+      | other -> Error (`Live ("not an entry: " ^ Value.to_elm other))
+    in
+    let response value : (Scheme.response, _) result =
+      match plain value with
+      | V_constr { constructor = { module_name = "Scheme"; name }; arguments } -> (
+          match (name, arguments) with
+          | "Listing", [ entries ] -> (
+              match plain entries with
+              | V_list entries ->
+                  Result.map
+                    (fun entries -> Scheme.Listing entries)
+                    (List.fold_right
+                       (fun item listed -> Result.bind listed (fun listed -> Result.map (fun item -> item :: listed) (entry item)))
+                       entries (Ok []))
+              | other -> Error (`Live ("a listing that is not a list: " ^ Value.to_elm other)))
+          | "Contents", [ held ] -> Result.map (fun text -> Scheme.Contents text) (text "the contents" held)
+          | "Done", [] -> Ok Done
+          | "Missing", [ path ] -> Result.map (fun path -> Scheme.Missing path) (text "a missing path" path)
+          | "Refused", [ why ] -> Result.map (fun why -> Scheme.Refused why) (text "a refusal" why)
+          | _ -> Error (`Live ("not a Scheme.Response: " ^ Value.to_elm value)))
+      | other -> Error (`Live ("not a Scheme.Response: " ^ Value.to_elm other))
+    in
+    traced "live.answer" server.program @@ fun () ->
+    Result.bind (applied server.program (V_closure server.answer) [ asked; server.model ]) (fun answered ->
+        match plain answered with
+        | V_tuple [ answer; model; command ] ->
+            Result.bind (commanded server.program command) (function
+              | [] -> Result.map (fun answer -> (answer, { server with model })) (response answer)
+              | _ :: _ -> Error (`Live "the server asked for tasks, and a server's tasks are not run yet"))
+        | other -> Error (`Live ("not a ( Response, model, Cmd msg ): " ^ Value.to_elm other)))
+end

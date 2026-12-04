@@ -2688,6 +2688,180 @@ let () =
                         whole)
               && List.length followed = List.length (List.filter_map projected followed)
               && List.filter_map projected all = tagged whole) );
+      ( "a scheme a program serves is a folder to an agent's file tools, and only a commit writes it",
+        fun () ->
+          let source =
+            "module Scratch exposing (server)\n\n\
+             import Dict exposing (Dict)\n\
+             import Scheme\n\n\n\
+             server : Scheme.Server (Dict String String) Never\n\
+             server =\n\
+            \    Scheme.server { scheme = \"scratch\", init = Dict.fromList [ ( \"notes/a.md\", \"alpha\\n\" ) ], answer = answer }\n\n\n\
+             answer : Scheme.Request -> Dict String String -> ( Scheme.Response, Dict String String, Cmd Never )\n\
+             answer request files =\n\
+            \    case request of\n\
+            \        Scheme.List folder ->\n\
+            \            ( Scheme.Listing (entries folder files), files, Cmd.none )\n\n\
+            \        Scheme.Read path ->\n\
+            \            ( Maybe.withDefault (Scheme.Missing path) (Maybe.map Scheme.Contents (Dict.get path files)), files, Cmd.none )\n\n\
+            \        Scheme.Write path text ->\n\
+            \            if String.startsWith \"locked/\" path then\n\
+            \                ( Scheme.Refused \"locked is read-only\", files, Cmd.none )\n\n\
+            \            else\n\
+            \                ( Scheme.Done, Dict.insert path text files, Cmd.none )\n\n\
+            \        Scheme.Remove path ->\n\
+            \            if Dict.member path files then\n\
+            \                ( Scheme.Done, Dict.remove path files, Cmd.none )\n\n\
+            \            else\n\
+            \                ( Scheme.Missing path, files, Cmd.none )\n\n\n\
+             entries : String -> Dict String String -> List Scheme.Entry\n\
+             entries folder files =\n\
+            \    let\n\
+            \        prefix =\n\
+            \            if folder == \"\" then\n\
+            \                \"\"\n\n\
+            \            else\n\
+            \                folder ++ \"/\"\n\n\
+            \        add ( path, text ) found =\n\
+            \            if String.startsWith prefix path then\n\
+            \                case String.split \"/\" (String.dropLeft (String.length prefix) path) of\n\
+            \                    [ name ] ->\n\
+            \                        Dict.insert name { name = name, kind = Scheme.File, size = String.length text } found\n\n\
+            \                    name :: _ ->\n\
+            \                        Dict.insert name { name = name, kind = Scheme.Folder, size = 0 } found\n\n\
+            \                    [] ->\n\
+            \                        found\n\n\
+            \            else\n\
+            \                found\n\
+            \    in\n\
+            \    Dict.values (List.foldl add Dict.empty (Dict.toList files))\n"
+          in
+          let global = { Value.module_name = "Scratch"; name = "server" } in
+          let modules =
+            match Lang.compile_modules Lang.Calls.pure [ ("Scratch", source) ] ~entries:[ global ] with
+            | Ok modules -> modules
+            | Error report -> failwith ("the scratch server did not compile:\n" ^ report)
+          in
+          let started job =
+            Result.get_ok (Server.Program.started (Interp.load ~budget:(Each 1_000_000) modules) global job)
+          in
+          let unlimited () =
+            Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) Job.Quota.unlimited
+          in
+          let served project served =
+            Result.get_ok (Os.serving "scratch" (Server.Program.answered served) (Os.granted project ~net:[]))
+          in
+          let names = [| "a.md"; "notes/a.md"; "notes/b.md"; "notes/deep/c.md"; "locked/d.md" |] in
+          let at index = Result.get_ok (Tools.Path.of_rooted ("/scratch/" ^ names.(index mod Array.length names))) in
+          property "a served root reads, writes, removes and greps like the folder its program keeps" ~count:60
+            ~print:(fun steps -> String.concat "; " (List.map (fun (index, written) -> names.(index mod Array.length names) ^ " := " ^ Option.value ~default:"removed" written) steps))
+            QCheck2.Gen.(list_size (int_bound 12) (pair nat_small (option (string_size ~gen:(char_range 'a' 'c') (int_range 1 4)))))
+            (fun steps ->
+              let workspace = Os.workspace (fst (served (fresh ()) (started (unlimited ())))) in
+              let model = Hashtbl.create 8 in
+              Hashtbl.replace model "notes/a.md" "alpha\n";
+              let path_of (path : Tools.Path.t) = String.sub (path :> string) 9 (String.length (path :> string) - 9) in
+              List.for_all
+                (fun (index, written) ->
+                  let path = at index in
+                  let before = Hashtbl.find_opt model (path_of path) in
+                  let committed = Lwt_main.run (Tools.commit workspace [ { path; before; after = written } ]) in
+                  let kept =
+                    match (committed, written, String.starts_with ~prefix:"locked/" (path_of path)) with
+                    | Ok (), Some text, false ->
+                        Hashtbl.replace model (path_of path) text;
+                        true
+                    | Ok (), None, _ ->
+                        Hashtbl.remove model (path_of path);
+                        true
+                    | Error (`Tools (Denied _)), Some _, true -> true
+                    | _ -> false
+                  in
+                  let found =
+                    List.sort_uniq compare
+                      (List.map (fun (found : Tools.found) -> found.path) (Lwt_main.run (Tools.grep workspace ~pattern:"." ~glob:"/scratch/**")))
+                  in
+                  kept
+                  && found
+                     = List.sort compare
+                         (Hashtbl.fold (fun name _ paths -> ("/scratch/" ^ name) :: paths) model [])
+                  && Array.for_all
+                       (fun name ->
+                         match (Lwt_main.run (Tools.read workspace (Result.get_ok (Tools.Path.of_rooted ("/scratch/" ^ name)))), Hashtbl.find_opt model name) with
+                         | Ok text, Some kept -> String.equal text kept
+                         | Error (`Tools (Not_found _)), None -> true
+                         | _ -> false)
+                       names)
+                steps);
+          let job = unlimited () in
+          let scratch_server = started job in
+          let os, scratch = served (fresh ()) scratch_server in
+          let os =
+            Result.get_ok
+              (Os.granting [ ("scratch", handle (Under scratch) [ Read; Write ]) ] (Os.mounting [ (Result.get_ok (Tools.Path.of_rooted "/scratch/notes/deep"), Tools.Hidden) ] os))
+          in
+          let asked request = Lwt_main.run (Server.Program.answered scratch_server request) in
+          let busy = { Value.module_name = "Busy"; name = "server" } in
+          let tasked =
+            match
+              Lang.compile_modules Lang.Calls.pure
+                [
+                  ( "Busy",
+                    "module Busy exposing (server)\n\nimport Agent\nimport Live\nimport Scheme\n\n\n\
+                     server : Scheme.Server () ()\n\
+                     server =\n\
+                    \    Scheme.server { scheme = \"busy\", init = (), answer = \\_ model -> ( Scheme.Done, model, Live.perform identity (Agent.succeed ()) ) }\n" );
+                ]
+                ~entries:[ busy ]
+            with
+            | Ok modules ->
+                Lwt_main.run
+                  (Server.Program.answered
+                     (Result.get_ok (Server.Program.started (Interp.load ~budget:(Each 1_000_000) modules) busy (unlimited ())))
+                     (Read "x"))
+            | Error report -> Refused report
+          in
+          let through =
+            ran os
+              (program "(List String)"
+                 "readIn scratch \"notes/a.md\"\n\
+                 \        |> andThen (\\text -> writeIn scratch \"notes/b.md\" (text ++ \"beta\\n\"))\n\
+                 \        |> andThen (\\_ -> grepIn scratch { pattern = \"beta\", glob = \"**\" })\n\
+                 \        |> map (List.map .path)")
+          in
+          let before = asked (Read "notes/b.md") in
+          let ambient = ran os (program "String" "read \"/scratch/notes/a.md\"") in
+          let hidden = ran os (program "String" "readIn scratch \"notes/deep/c.md\"") in
+          let committed =
+            match through with
+            | Ok (Ok (_, overlay)) -> Lwt_main.run (Tools.commit (Os.workspace os) (Handler.Overlay.changes overlay))
+            | _ -> Error (`Tools (Tools.Conflict "the program did not run"))
+          in
+          let after = asked (Read "notes/b.md") in
+          let used = (Job.seen job).used in
+          Job.kill job "Stopped";
+          match (through, before, ambient, hidden, committed, after, used, asked (List ""), tasked) with
+          | ( Ok (Ok (Finished (Ok (V_list [ V_string "notes/b.md" ])), _)),
+              Missing "notes/b.md",
+              Ok (Ok (Finished read, _)),
+              Ok (Ok (Finished secret, _)),
+              Ok (),
+              Contents "alpha\nbeta\n",
+              [ (Steps, steps) ],
+              Refused "the server stopped: Stopped",
+              Refused "the server failed: the server asked for tasks, and a server's tasks are not run yet" )
+            when denied read && denied secret && steps > 0 ->
+              ()
+          | through, _, _, _, _, after, _, stopped, tasked ->
+              failwith
+                (Printf.sprintf "scratch: the served folder did not act as one (%s; after the commit %s; stopped %s; tasks %s)"
+                   (match through with
+                   | Ok (Ok (Finished (Ok value), _)) -> Value.to_elm value
+                   | Ok (Ok (Finished (Error _), _)) -> "the program failed"
+                   | _ -> "the program did not finish")
+                   (match after with Contents text -> String.escaped text | _ -> "no contents")
+                   (match stopped with Refused why -> why | _ -> "answered")
+                   (match tasked with Refused why -> why | _ -> "answered")) );
       ( "an attached client sees how far past its quota a job went",
         fun () ->
           let quota = Result.get_ok (Job.Quota.of_limits ~steps:max_int ~tokens:10 ~seconds:60 ~shells:5) in

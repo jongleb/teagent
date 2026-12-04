@@ -125,6 +125,27 @@ let () = Job.kill maker "Stopped by the person"
 
 `Session.solve ~cancelled` is unchanged: it runs under a root job of its own with no limits.
 
+### Attaching from outside (K6)
+
+Each job has a number, unique in the process, and a name (`Job.root ~name`, `Job.child ~name`).
+`Job.seen` is the tree as it stands: quota, what was used, the ending, the tasks of the sessions
+in it, and the jobs below. `Job.watching root f` hears, for the root and every job under it, that
+a job began, that a session took a task, that a process forked, each session event and journaled
+server call (`Heard { process; event }`, the main program is process 0), and that a job ended.
+
+`Attach.served root ~socket` serves that over a Unix socket only this user can open, one JSON
+request per connection:
+
+- `{"jobs":null}` answers the tree;
+- `{"follow":N}` answers what job N and the jobs under it heard, the last 10 000 things kept,
+  then each new one, and closes when the job ends;
+- `{"kill":N,"reason":"…"}` answers `{"killed":N}` and kills the job and everything under it.
+
+`Attach.attached ~socket request ~on` is the client. Every live `teagent` run and `teagent --mcp`
+serves its root job at the session log's name with `.sock`, so `teagent --attach 3 follow 1`
+streams session 3 as JSON lines, and `teagent --attach 3 kill 1` stops it (an MCP server exits).
+A host such as TeaIDE serves its own root job the same way.
+
 ## Space and manifests
 
 A host that runs programs it did not write gives each one a space and a ceiling (R-T141):

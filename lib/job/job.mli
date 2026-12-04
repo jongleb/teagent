@@ -40,16 +40,42 @@ type recall =
 (** A node of the job tree: an OS, a quota, a journal, and the jobs under it. *)
 type t
 
-val root : clock:(float -> unit Lwt.t) -> journal:Journal.t -> Os.t -> Quota.t -> t
-val child : t -> journal:Journal.t -> Os.t -> Quota.t -> (t, string) result
+(** Something that happened in a job, as its watchers and every job above it hear it. *)
+type happening =
+  | Began of { name : string; above : int option }  (** The job started, under the job so numbered. *)
+  | Tasked of string  (** A session began working on this task in the job. *)
+  | Forked of { process : int; parent : int }  (** A session's process spawned a child; the main one is 0. *)
+  | Heard of { process : int; event : Driver.event }
+      (** One event of a session's process in the job, or a server call it journaled (process 0). *)
+  | Finished of ending
+
+(** A job as it stands now, with the jobs under it in the order they began. *)
+type seen = {
+  number : int;  (** Unique in the process, from 1 in the order jobs begin. *)
+  name : string;
+  quota : Quota.t;
+  used : (counted * int) list;  (** What it and the jobs under it spent, holds included. *)
+  ending : ending option;  (** [None] while it runs. *)
+  tasks : string list;  (** What the sessions in it were asked, in order. *)
+  below : seen list;
+}
+
+val root : ?name:string -> clock:(float -> unit Lwt.t) -> journal:Journal.t -> Os.t -> Quota.t -> t
+val child : ?name:string -> t -> journal:Journal.t -> Os.t -> Quota.t -> (t, string) result
 val os : t -> Os.t
 val kill : t -> string -> unit
 val ended : t -> ending Lwt.t
 val charge : t -> counted -> int -> unit
 val left : t -> counted -> int
-val donated : t -> Quota.t -> (t, string) result
+val donated : ?name:string -> t -> Quota.t -> (t, string) result
 
 val logged : t -> Driver.event -> unit Lwt.t
+val heard : t -> happening -> unit
+val tasked : t -> string -> unit
+val watching : t -> (int -> happening -> unit) -> unit
+val number : t -> int
+val seen : t -> seen
+val found : t -> int -> t option
 val recalled : t -> Value.tool -> recall
 
 (** An amount set aside in a job and every job above it, until it is spent. *)

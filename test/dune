@@ -1,6 +1,6 @@
 (tests
  (names lang_test interp_test handler_test driver_test mcp_test os_test api_test wire_test widget_test live_test session_test trace_test kernel_test)
- (libraries api wire live canvas session job kernel manual server trace.core dartea.data device lang interp value tools handler driver llm mcp os run qcheck-core lwt.unix str yojson)
+ (libraries api attach wire live canvas session job kernel manual server trace.core dartea.data device lang interp value tools handler driver llm mcp os run qcheck-core lwt.unix str yojson)
  (deps
   (glob_files ../bench/programs/*.elm)
   (glob_files sessions/*.jsonl)

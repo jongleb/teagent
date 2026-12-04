@@ -19,6 +19,7 @@ type event = {
 }
 
 let driven job (world : Driver.world) ?author ~skipped ~on ~cancelled task =
+  Job.tasked job task;
   let current = ref Main and count = ref 0 and step = ref None and spent = ref Llm.unused in
   let left = ref [] and logged = ref 0 in
   let nothing = { read = []; changed = [] } in
@@ -59,7 +60,13 @@ let driven job (world : Driver.world) ?author ~skipped ~on ~cancelled task =
           ]);
     let told () =
       match !logged >= skipped with
-      | true -> on { agent = !current; step = !step; spent = !spent; touched; happened }
+      | true ->
+          let process = function Main -> 0 | Spawned { id; _ } -> id in
+          (match happened with
+          | Logged event -> Job.heard job (Heard { process = process !current; event })
+          | Began child -> Job.heard job (Forked { process = child; parent = process !current })
+          | Merged _ | Proposed _ | Asking _ -> ());
+          on { agent = !current; step = !step; spent = !spent; touched; happened }
       | false -> Lwt.return_unit
     in
     match (happened, going ()) with

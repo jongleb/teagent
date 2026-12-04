@@ -23,7 +23,28 @@ end
 
 type recall = Live | Answered of (Value.t, Value.t) result | Ended of ending
 
+type happening =
+  | Began of { name : string; above : int option }
+  | Tasked of string
+  | Forked of { process : int; parent : int }
+  | Heard of { process : int; event : Driver.event }
+  | Finished of ending
+
+type seen = {
+  number : int;
+  name : string;
+  quota : Quota.t;
+  used : (counted * int) list;
+  ending : ending option;
+  tasks : string list;
+  below : seen list;
+}
+
 type t = {
+  number : int;
+  name : string;
+  mutable watchers : (int -> happening -> unit) list;
+  mutable tasks : string list;
   os : Os.t;
   quota : Quota.t;
   above : t list;
@@ -43,31 +64,55 @@ let limit (quota : Quota.t) = function
 
 let ran_out job counted = match job.kind with Owned -> Spent counted | Donated -> Exhausted counted
 
+let heard job happening =
+  List.iter (fun watched -> List.iter (fun watcher -> watcher job.number happening) watched.watchers) (job :: job.above)
+
 let rec finished job ending =
   match Lwt.is_sleeping job.ended with
   | false -> ()
   | true ->
       Lwt.wakeup job.finish ending;
-      List.iter (fun below -> finished below ending) job.below
+      List.iter (fun below -> finished below ending) job.below;
+      heard job (Finished ending)
 
-let started ~clock ~journal ~kind os quota above =
+let numbers = Atomic.make 0
+
+let started ~name ~clock ~journal ~kind os quota above =
   let ended, finish = Lwt.wait () in
-  let job = { os; quota; above; clock; journal; kind; below = []; spent = []; ended; finish } in
+  let job =
+    {
+      number = Atomic.fetch_and_add numbers 1 + 1;
+      name;
+      watchers = [];
+      tasks = [];
+      os;
+      quota;
+      above;
+      clock;
+      journal;
+      kind;
+      below = [];
+      spent = [];
+      ended;
+      finish;
+    }
+  in
+  heard job (Began { name; above = Option.map (fun (parent : t) -> parent.number) (List.nth_opt above 0) });
   (match quota.seconds with
   | seconds when seconds = max_int -> ()
   | seconds -> Lwt.async (fun () -> Lwt.map (fun () -> finished job Overtime) (clock (Float.of_int seconds))));
   job
 
-let root ~clock ~journal os quota = started ~clock ~journal ~kind:Owned os quota []
+let root ?(name = "job") ~clock ~journal os quota = started ~name ~clock ~journal ~kind:Owned os quota []
 
-let child parent ~journal os (quota : Quota.t) =
+let child ?(name = "job") parent ~journal os (quota : Quota.t) =
   match Lwt.is_sleeping parent.ended with
   | false -> Error "the job has ended, so nothing more starts under it"
   | true ->
       Result.map
         (fun os ->
           let job =
-            started ~clock:parent.clock ~journal ~kind:Owned os
+            started ~name ~clock:parent.clock ~journal ~kind:Owned os
               {
                 steps = min quota.steps parent.quota.steps;
                 tokens = min quota.tokens parent.quota.tokens;
@@ -103,12 +148,12 @@ let left job counted =
     (fun least charged -> min least (max 0 (limit charged.quota counted - used charged counted)))
     max_int (job :: job.above)
 
-let donated giver (quota : Quota.t) =
+let donated ?(name = "donation") giver (quota : Quota.t) =
   match Lwt.is_sleeping giver.ended with
   | false -> Error "the job has ended, so it has nothing to give"
   | true ->
       let gift =
-        started ~clock:giver.clock ~journal:giver.journal ~kind:Donated giver.os
+        started ~name ~clock:giver.clock ~journal:giver.journal ~kind:Donated giver.os
           {
             steps = min quota.steps (left giver Steps);
             tokens = min quota.tokens (left giver Tokens);
@@ -134,7 +179,31 @@ let hold job counted ~least ~most =
       Error (ran_out job counted)
 
 let logged job event =
+  heard job (Heard { process = 0; event });
   match job.journal with Kept write -> write event | Unkept | Replayed _ -> Lwt.return_unit
+
+let tasked job task =
+  job.tasks <- job.tasks @ [ task ];
+  heard job (Tasked task)
+
+let watching job watcher = job.watchers <- job.watchers @ [ watcher ]
+let number (job : t) = job.number
+
+let rec seen (job : t) =
+  {
+    number = job.number;
+    name = job.name;
+    quota = job.quota;
+    used = List.sort compare job.spent;
+    ending = (match Lwt.state job.ended with Return ending -> Some ending | Sleep | Fail _ -> None);
+    tasks = job.tasks;
+    below = List.rev_map seen job.below;
+  }
+
+let rec found (job : t) number =
+  match job.number = number with
+  | true -> Some job
+  | false -> List.find_map (fun below -> found below number) job.below
 
 let recalled job (tool : Value.tool) =
   match job.journal with

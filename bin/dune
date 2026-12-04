@@ -2,4 +2,4 @@
  (name teagent)
  (public_name teagent)
  (package teagent)
- (libraries api version driver handler job kernel lang llm mcp session tools value lwt lwt.unix yojson))
+ (libraries api attach version driver handler job kernel lang llm mcp session tools value lwt lwt.unix yojson))

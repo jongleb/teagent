@@ -394,6 +394,7 @@ $ teagent --undo ~/.teagent/sessions/0001.jsonl                                 
 | `--undo FILE` | put back every file a session changed, unless you changed it since |
 | `--exec FILE` | run a program you wrote, with no model inside |
 | `--mcp` | serve bash, read, write, edit, grep, run, fill and save to another agent over MCP |
+| `--attach N [jobs \| follow JOB \| kill JOB [REASON]]` | look into a running session or MCP server, by its log number or socket |
 | `--net HOST` | let commands and `Fetch` reach `HOST` (or `*.HOST`) through teagent's proxy; repeat it, and pair it with `--ask` |
 
 ### With Claude Code, over MCP

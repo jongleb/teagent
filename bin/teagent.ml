@@ -69,6 +69,10 @@ let () =
             print_endline Version.number;
             exit 0),
         "  Print the version and exit" );
+      ( "--attach",
+        Arg.String (fun socket -> mode := `Attach socket),
+        "SESSION  Look at a running session or MCP server, by its number or socket: [jobs | follow JOB | kill JOB \
+         [REASON]]" );
       ( "--mcp",
         Arg.Unit (fun () -> mode := `Mcp),
         "  Serve bash, read, write, edit, grep, run, fill and save to another agent over MCP (stdio)" );
@@ -339,6 +343,18 @@ let () =
         }
   in
   let held = ref 0 and ran = ref "" in
+  let sessions = List.fold_left Filename.concat (Sys.getenv "HOME") [ ".teagent"; "sessions" ] in
+  let attachable ~name log os =
+    let root = Job.root ~name ~clock:Lwt_unix.sleep ~journal:Job.Journal.unkept os Job.Quota.unlimited in
+    let socket = Filename.remove_extension log ^ ".sock" in
+    at_exit (fun () -> match Sys.remove socket with () -> () | exception Sys_error _ -> ());
+    Lwt.async (fun () ->
+        Lwt.catch
+          (fun () -> Attach.served root ~socket)
+          (fun error ->
+            Lwt.return (prerr_endline ("Nothing can attach to this run: " ^ Printexc.to_string error))));
+    root
+  in
   let logged log ~skipped os world task =
     Out_channel.with_open_gen [ Open_wronly; Open_append; Open_text ] 0o600 log (fun channel ->
         let written json =
@@ -348,8 +364,11 @@ let () =
         let seen = ref 0 in
         let report =
           Lwt_main.run
-            (Driver.solve world
-               ~on:(fun event ->
+            (Session.within (attachable ~name:"session" log os) world
+               ~on:(fun (event : Session.event) ->
+                 match event.happened with
+                 | Began _ | Merged _ | Proposed _ | Asking _ -> Lwt.return_unit
+                 | Logged event -> (
                  (match event with
                  | Held { decision = Discard; _ } -> incr held
                  | Ran text -> ran := text
@@ -360,7 +379,7 @@ let () =
                      written (Driver.event_to_json event);
                      printed os event
                  | false, `Fill _ -> Lwt.return_unit
-                 | false, _ -> printed os event)
+                 | false, _ -> printed os event))
                task)
         in
         (match (!mode, !trace) with
@@ -372,7 +391,6 @@ let () =
         report)
   in
   let started task os =
-    let sessions = List.fold_left Filename.concat (Sys.getenv "HOME") [ ".teagent"; "sessions" ] in
     List.iter
       (fun directory ->
         match Sys.mkdir directory 0o700 with
@@ -457,7 +475,17 @@ let () =
   | `Mcp ->
       let os = profiled () in
       let log = started "MCP session" os in
-      prerr_endline ("teagent MCP server in " ^ !directory ^ ", logging to " ^ log);
+      let root = attachable ~name:"mcp" log os in
+      Job.tasked root "MCP session";
+      Lwt.async (fun () ->
+          Lwt.map
+            (fun ending ->
+              prerr_endline ("teagent MCP server stops: " ^ Job.explained ending);
+              exit 1)
+            (Job.ended root));
+      prerr_endline
+        ("teagent MCP server in " ^ !directory ^ ", logging to " ^ log ^ ", attach with: teagent --attach "
+        ^ Filename.remove_extension log ^ ".sock");
       Out_channel.with_open_gen [ Open_wronly; Open_append; Open_text ] 0o600 log (fun channel ->
           let output = Lwt_mutex.create () in
           let send json =
@@ -471,6 +499,7 @@ let () =
                 Out_channel.output_string channel
                   (Yojson.Safe.to_string (Driver.event_to_json event) ^ "\n");
                 Out_channel.flush channel;
+                Job.heard root (Heard { process = 0; event });
                 Lwt.return_unit)
           in
           let answered json =
@@ -506,6 +535,27 @@ let () =
                     read)
           in
           Lwt_main.run (Lwt.join [ read (); Lwt_stream.iter_s answered requests ]))
+  | `Attach session -> (
+      match Attach.request_of_words (List.rev !words) with
+      | Error reason -> failed reason
+      | Ok request -> (
+          let refused = ref None in
+          match
+            Lwt_main.run
+              (Attach.attached
+                 ~socket:
+                   (Option.fold ~none:session
+                      ~some:(fun number -> Filename.concat sessions (Printf.sprintf "%04d.sock" number))
+                      (int_of_string_opt session))
+                 request
+                 ~on:(fun json ->
+                   (match json with `Assoc [ ("error", `String reason) ] -> refused := Some reason | _ -> ());
+                   Lwt_io.printl (Yojson.Safe.to_string json)))
+          with
+          | Ok () -> Option.iter (fun _ -> exit 1) !refused
+          | Error reason ->
+              prerr_endline reason;
+              exit 1))
   | `Undo file -> (
       let _, place, _, recorded = loaded file in
       let workspace = Option.value ~default:!directory place in

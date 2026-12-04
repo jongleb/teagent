@@ -2458,6 +2458,109 @@ let () =
               restored cut = original
               && List.map (fun ({ media; data } : Value.image) -> "data:" ^ media ^ ";base64," ^ data) images = pictures
               && List.for_all (fun text -> not (List.mem text pictures)) (lifted cut)) );
+      ( "what an attached client sees of a running kernel is the job tree and everything under the job it follows",
+        fun () ->
+          let open QCheck2.Gen in
+          let step =
+            oneof
+              [
+                map (fun at -> `Start at) nat_small;
+                map2 (fun at text -> `Log (at, text)) nat_small (string_size ~gen:(char_range 'a' 'z') (int_bound 5));
+              ]
+          in
+          property "what an attached client sees of a running kernel is the job tree and everything under the job it follows"
+            ~count:40
+            (pair (list_size (int_range 1 12) step) nat_small)
+            (fun (steps, followed) ->
+              let os = Os.granted "/w" ~net:[] in
+              let root = Job.root ~name:"root" ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept os Job.Quota.unlimited in
+              let heard = ref [] in
+              Job.watching root (fun number happening -> heard := (number, happening) :: !heard);
+              let socket = Filename.temp_file "ta" ".sock" in
+              Sys.remove socket;
+              Lwt.async (fun () -> Attach.served root ~socket);
+              let jobs =
+                List.fold_left
+                  (fun jobs step ->
+                    match step with
+                    | `Start at ->
+                        let parent, _ = List.nth jobs (at mod List.length jobs) in
+                        jobs @ [ (Result.get_ok (Job.child parent ~journal:Job.Journal.unkept os Job.Quota.unlimited), Some parent) ]
+                    | `Log (at, text) ->
+                        ignore (Job.logged (fst (List.nth jobs (at mod List.length jobs))) (Driver.Answered text));
+                        jobs)
+                  [ (root, None) ] steps
+              in
+              let rec under top (job : Job.t) =
+                job == top
+                || Option.fold ~none:false ~some:(under top) (Option.join (List.assq_opt job jobs))
+              in
+              let target = fst (List.nth jobs (followed mod List.length jobs)) in
+              let lines request =
+                let rec tried left =
+                  let got = ref [] in
+                  Lwt.bind (Attach.attached ~socket request ~on:(fun json -> Lwt.return (got := json :: !got))) (function
+                    | Ok () -> Lwt.return (List.rev !got)
+                    | Error _ when left > 0 -> Lwt.bind (Lwt.pause ()) (fun () -> tried (left - 1))
+                    | Error reason -> Lwt.return [ `String reason ])
+                in
+                tried 1000
+              in
+              let projected = function
+                | `Assoc (("job", `Int number) :: (key, _) :: _) -> Some (number, key)
+                | _ -> None
+              in
+              let tagged =
+                List.map (fun (number, (happening : Job.happening)) ->
+                    ( number,
+                      match happening with
+                      | Began _ -> "began"
+                      | Tasked _ -> "tasked"
+                      | Forked _ -> "forked"
+                      | Heard _ -> "process"
+                      | Finished _ -> "finished" ))
+              in
+              let all = lines (Follow (Job.number root)) in
+              let tree, killed, followed, ended =
+                Lwt_main.run
+                  (Lwt.bind (lines Jobs) (fun tree ->
+                       Lwt.bind (lines (Kill { job = Job.number target; reason = "seen enough" })) (fun killed ->
+                           let ended = List.map (fun (job, _) -> Lwt.state (Job.ended job)) jobs in
+                           Lwt.bind (lines (Follow (Job.number target))) (fun followed ->
+                               Lwt.map (fun _ -> (tree, killed, followed, ended)) (lines (Kill { job = Job.number root; reason = "done" }))))))
+              in
+              let all = Lwt_main.run all in
+              Sys.remove socket;
+              let rec shape = function
+                | `Assoc fields -> (
+                    match (List.assoc_opt "job" fields, List.assoc_opt "below" fields) with
+                    | Some (`Int number), Some (`List below) -> `Node (number, List.map shape below)
+                    | _ -> `Broken)
+                | _ -> `Broken
+              in
+              let rec modelled job =
+                `Node
+                  ( Job.number job,
+                    List.filter_map
+                      (fun (child, parent) -> Option.bind parent (fun parent -> match parent == job with true -> Some (modelled child) | false -> None))
+                      jobs )
+              in
+              let whole = List.rev !heard in
+              List.map shape tree = [ modelled root ]
+              && killed = [ `Assoc [ ("killed", `Int (Job.number target)) ] ]
+              && List.for_all2
+                   (fun (job, _) state ->
+                     match (state, under target job) with
+                     | Lwt.Return (Job.Killed "seen enough"), true | Lwt.Sleep, false -> true
+                     | _ -> false)
+                   jobs ended
+              && List.filter_map projected followed
+                 = tagged
+                     (List.filter
+                        (fun (number, _) -> List.exists (fun (job, _) -> Job.number job = number && under target job) jobs)
+                        whole)
+              && List.length followed = List.length (List.filter_map projected followed)
+              && List.filter_map projected all = tagged whole) );
       ( "a call beyond the manifest is refused before any layer, and ceilings meet",
         fun () ->
           let program = Interp.load ~budget:(Total 1) [] in

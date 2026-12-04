@@ -1346,6 +1346,107 @@ let () =
               report.ending = Ok "Done." && again.ending = report.ending && logged replayed = recorded
               && numbers = List.init (List.length numbers) (fun index -> index + 2)
               && List.length numbers > 0));
+      ( "a session resumed from any point of its log keeps the messages of its own channels",
+        fun () ->
+          property "a session resumed from any point of its log keeps the messages of its own channels" ~count:40
+            QCheck2.Gen.(pair (int_range 1 4) (int_bound 30))
+            (fun (messages, cut) ->
+              let os = steered () in
+              let sends =
+                String.concat "" (List.init messages (fun index -> Printf.sprintf "send a \"m%d\" |> andThen (\\_ -> " index))
+              in
+              let receives =
+                "receive b"
+                ^ String.concat "" (List.init (messages - 1) (fun _ -> " |> andThen (\\got -> receive b |> map (\\more -> got ++ more))"))
+              in
+              let source =
+                program "String"
+                  ("channel |> andThen (\\( a, b ) -> " ^ sends ^ receives ^ String.make messages ')' ^ ")")
+              in
+              let live () = Handler.channelled (Kernel.Channels.make ()) (Handler.staged (Os.workspace os) Handler.Open) in
+              let report, events = within (unlimited os) (talking os source (live ())) in
+              let recorded = logged events in
+              let kept = List.filteri (fun index _ -> index < cut mod (List.length recorded + 1)) recorded in
+              let written = ref (List.exists (function Driver.Wrote _ -> true | _ -> false) kept) in
+              let again, after =
+                within (unlimited os)
+                  {
+                    (talking os source (live ())) with
+                    recorded = kept;
+                    ask =
+                      (fun ~system:_ _ ->
+                        let text =
+                          match !written with
+                          | true -> "Done."
+                          | false -> "Running.\n\n```elm\n" ^ source ^ "```\n"
+                        in
+                        written := true;
+                        Lwt.return (Ok { Llm.text; usage }));
+                  }
+              in
+              let value events = List.find_map (function Driver.Ran shown -> Some shown | _ -> None) (logged events) in
+              report.ending = Ok "Done." && again.ending = report.ending
+              && value events
+                 = Some (Printf.sprintf "main finished with:\n\"%s\"" (String.concat "" (List.init messages (Printf.sprintf "m%d"))))
+              && value after = value events) );
+      ( "a handle the host sends reaches the program with exactly its rights, the same on replay",
+        fun () ->
+          property "a handle the host sends reaches the program with exactly its rights, the same on replay" ~count:30
+            QCheck2.Gen.(pair bool bool)
+            (fun (reads, writes) ->
+              let inbox side =
+                Kernel.Object.End
+                  { channel = Hosted { name = "inbox"; protocol = "Handle Fs { read : Read, write : Write }" }; side }
+              in
+              let os = Result.get_ok (Os.granting [ ("inbox", handle (inbox Second) [ Receive ]) ] (Os.granted (fresh ()) ~net:[])) in
+              let rights = List.filter_map (fun (wanted, right) -> match wanted with true -> Some right | false -> None) Kernel.Right.[ (reads, Read); (writes, Write) ] in
+              let channels = Kernel.Channels.make () in
+              Kernel.Channels.sent channels
+                { channel = Hosted { name = "inbox"; protocol = "Handle Fs { read : Read, write : Write }" }; side = First }
+                (Value.carried ~name:"their layer" (handle layer rights));
+              let tried call = "(" ^ call ^ " |> map (\\_ -> \"ok\") |> onError (\\_ -> succeed \"no\"))" in
+              let source =
+                program "String"
+                  ("receive inbox |> andThen (\\h -> " ^ tried "readIn h \"w.elm\"" ^ " |> andThen (\\r -> "
+                 ^ tried "writeIn h \"n.elm\" \"x\"" ^ " |> map (\\w -> r ++ \"/\" ++ w)))")
+              in
+              let report, events =
+                within (unlimited os) (talking os source (Handler.channelled channels (Handler.staged (Os.workspace os) Handler.Open)))
+              in
+              let recorded = logged events in
+              let again, replayed = within (unlimited os) (Driver.replayed os recorded) in
+              let shown = function true -> "ok" | false -> "no" in
+              report.ending = Ok "Done." && again.ending = report.ending && logged replayed = recorded
+              && List.mem (Driver.Ran (Printf.sprintf "main finished with:\n\"%s/%s\"" (shown reads) (shown writes))) recorded) );
+      ( "a child's handles end with it, a number is never given twice, and a handle sent out lives on",
+        fun () ->
+          let os = steered () in
+          let source =
+            program "String"
+              "channel |> andThen (\\( a, b ) -> spawn [] (channel |> andThen (\\( c, d ) -> send a c |> map (\\_ -> d))) \
+               |> andThen (\\child -> receive b |> andThen (\\c -> (send child.value \"lost\" |> map (\\_ -> \"kept\") \
+               |> onError (\\_ -> succeed \"ended\")) |> andThen (\\first -> channel |> andThen (\\( e, f ) -> send c \"hi\" \
+               |> map (\\_ -> first ++ \"/sent\"))))))"
+          in
+          let report, events =
+            within (unlimited os)
+              (talking os source (Handler.channelled (Kernel.Channels.make ()) (Handler.staged (Os.workspace os) Handler.Open)))
+          in
+          let recorded = logged events in
+          let opened = List.filter_map (function Driver.Performed { tool = Open number; _ } -> Some number | _ -> None) recorded in
+          let again, replayed = within (unlimited os) (Driver.replayed os recorded) in
+          match
+            ( report.ending,
+              opened,
+              List.mem (Driver.Ran "main finished with:\n\"ended/sent\"") recorded,
+              again.ending = report.ending && logged replayed = recorded )
+          with
+          | Ok "Done.", [ 2; 4; 7 ], true, true -> ()
+          | _ ->
+              failwith
+                (Printf.sprintf "child tables: opened %s, ran %s" (String.concat "," (List.map string_of_int opened))
+                   (String.concat " | " (List.filter_map (function Driver.Ran shown | Driver.Refused shown -> Some shown | _ -> None) recorded)))
+      );
       ( "a kill always settles a blocked receive in the journal",
         fun () ->
           property "a kill always settles a blocked receive in the journal" ~count:60

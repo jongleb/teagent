@@ -138,8 +138,13 @@ let solve ?(fuel = Run.unmetered) world ~on task =
             (fun tool sources overlay ->
               let* step =
                 match next steps with
-                | Some (recorded, `Performed (result, staged)) when recorded = tool ->
-                    Lwt.return (Handler.Performed (result, Handler.Overlay.after overlay tool staged))
+                | Some (recorded, `Performed (result, staged)) when recorded = tool -> (
+                    match tool with
+                    | Open _ | Send { through = { channel = Made _; _ }; _ } | Receive { channel = Made _; _ } ->
+                        inner.perform tool sources overlay
+                    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Enter _ | Leave | Merge _ | Duplicate _
+                    | Send _ | Receive _ ->
+                        Lwt.return (Handler.Performed (result, Handler.Overlay.after overlay tool staged)))
                 | Some (recorded, `Deferred) when recorded = tool -> Lwt.return Handler.Blocked
                 | Some (recorded, `Exhausted) when recorded = tool -> Lwt.return Handler.Exhausted
                 | Some _ ->
@@ -498,11 +503,12 @@ let replayed os recorded =
     approve = (fun _ -> Lwt.return Discard);
     person = (fun _ -> Lwt.return Device.Declines);
     handler =
-      {
-        perform =
-          (fun _ _ overlay ->
-            Lwt.return (Handler.Performed (Error (Value.V_string "the log has no such tool here"), overlay)));
-      };
+      Handler.channelled (Kernel.Channels.make ())
+        {
+          perform =
+            (fun _ _ overlay ->
+              Lwt.return (Handler.Performed (Error (Value.V_string "the log has no such tool here"), overlay)));
+        };
     commit = (fun _ -> Lwt.return (Error (`Tools (Tools.Conflict "the log has no commit here"))));
     keep = (fun ~name:_ _ -> Lwt.return (Ok ()));
   }

@@ -260,14 +260,88 @@ let rec of_json (json : Yojson.Safe.t) : (t, string) result =
         (all items)
   | other -> Error ("not a recorded value: " ^ Yojson.Safe.to_string other)
 
-let tool_to_json (tool : tool) : Yojson.Safe.t =
-  let end_ ({ channel; side } : Kernel.End.t) =
-    `Assoc
-      ((match channel with
-       | Made number -> [ ("made", `Int number) ]
-       | Hosted { name; protocol } -> [ ("hosted", `String name); ("protocol", `String protocol) ])
-      @ [ ("side", `String (match side with First -> "first" | Second -> "second")) ])
+let end_to_json ({ channel; side } : Kernel.End.t) =
+  `Assoc
+    ((match channel with
+     | Made number -> [ ("made", `Int number) ]
+     | Hosted { name; protocol } -> [ ("hosted", `String name); ("protocol", `String protocol) ])
+    @ [ ("side", `String (match side with First -> "first" | Second -> "second")) ])
+
+let end_of_json (json : Yojson.Safe.t) : (Kernel.End.t, string) result =
+  let side = function
+    | `String "first" -> Ok Kernel.End.First
+    | `String "second" -> Ok Kernel.End.Second
+    | other -> Error ("not a recorded side: " ^ Yojson.Safe.to_string other)
   in
+  match json with
+  | `Assoc [ ("made", `Int number); ("side", at) ] ->
+      Result.map (fun side -> { Kernel.End.channel = Made number; side }) (side at)
+  | `Assoc [ ("hosted", `String name); ("protocol", `String protocol); ("side", at) ] ->
+      Result.map (fun side -> { Kernel.End.channel = Hosted { name; protocol }; side }) (side at)
+  | other -> Error ("not a recorded channel end: " ^ Yojson.Safe.to_string other)
+
+let held_to_json name (handle : Kernel.Handle.t) : Yojson.Safe.t =
+  `Assoc
+    [
+      ("name", `String name);
+      (match handle.reaches with
+      | Project -> ("fs", `String ".")
+      | Under directory -> ("fs", `String (directory :> string))
+      | Shell -> ("shell", `Null)
+      | Server server -> ("server", `String server)
+      | End at -> ("end", end_to_json at));
+      ("rights", `List (List.map (fun right -> `String (Kernel.Right.name right)) handle.rights));
+    ]
+
+let held_of_json (json : Yojson.Safe.t) =
+  match json with
+  | `Assoc [ ("name", `String name); reaches; ("rights", `List rights) ] ->
+      let rights =
+        List.fold_right
+          (fun right found ->
+            Result.bind found (fun found ->
+                match right with
+                | `String text ->
+                    Option.fold ~none:(Error ("not a right: " ^ text)) ~some:(fun right -> Ok (right :: found))
+                      (Kernel.Right.of_name text)
+                | other -> Error ("not a right: " ^ Yojson.Safe.to_string other)))
+          rights (Ok [])
+      in
+      let reached : (Kernel.Object.t, string) result =
+        match reaches with
+        | "fs", `String "." -> Ok Project
+        | "fs", `String directory ->
+            Result.map_error (fun _ -> "not a directory: " ^ directory)
+              (Result.map (fun directory -> Kernel.Object.Under directory) (Tools.Path.of_rooted directory))
+        | "shell", `Null -> Ok Shell
+        | "server", `String server -> Ok (Server server)
+        | "end", at -> Result.map (fun at -> Kernel.Object.End at) (end_of_json at)
+        | kind, other -> Error ("not a handle's object: " ^ kind ^ " " ^ Yojson.Safe.to_string other)
+      in
+      Result.bind reached (fun reached ->
+          Result.map (fun rights -> (name, Kernel.Handle.granted reached rights)) rights)
+  | other -> Error ("not a handle: " ^ Yojson.Safe.to_string other)
+
+let carried ~name (handle : Kernel.Handle.t) =
+  V_constr
+    {
+      constructor = { module_name = "Agent"; name = "Carried" };
+      arguments =
+        [
+          V_json (held_to_json name handle);
+          V_record
+            (List.sort compare
+               (List.map
+                  (fun right ->
+                    let token = Kernel.Right.name right in
+                    ( token,
+                      V_constr
+                        { constructor = { module_name = "Agent"; name = String.capitalize_ascii token }; arguments = [] } ))
+                  handle.rights));
+        ];
+    }
+
+let tool_to_json (tool : tool) : Yojson.Safe.t =
   match tool with
   | Read path -> `Assoc [ ("read", `String path) ]
   | Write { path; content } ->
@@ -327,23 +401,10 @@ let tool_to_json (tool : tool) : Yojson.Safe.t =
               ] );
         ]
   | Send { through; message } ->
-      `Assoc [ ("send", `Assoc [ ("end", end_ through); ("message", to_json message) ]) ]
-  | Receive at -> `Assoc [ ("receive", end_ at) ]
+      `Assoc [ ("send", `Assoc [ ("end", end_to_json through); ("message", to_json message) ]) ]
+  | Receive at -> `Assoc [ ("receive", end_to_json at) ]
 
 let tool_of_json (json : Yojson.Safe.t) : (tool, string) result =
-  let end_ (json : Yojson.Safe.t) : (Kernel.End.t, string) result =
-    let side = function
-      | `String "first" -> Ok Kernel.End.First
-      | `String "second" -> Ok Kernel.End.Second
-      | other -> Error ("not a recorded side: " ^ Yojson.Safe.to_string other)
-    in
-    match json with
-    | `Assoc [ ("made", `Int number); ("side", at) ] ->
-        Result.map (fun side -> { Kernel.End.channel = Made number; side }) (side at)
-    | `Assoc [ ("hosted", `String name); ("protocol", `String protocol); ("side", at) ] ->
-        Result.map (fun side -> { Kernel.End.channel = Hosted { name; protocol }; side }) (side at)
-    | other -> Error ("not a recorded channel end: " ^ Yojson.Safe.to_string other)
-  in
   match json with
   | `Assoc [ ("read", `String path) ] -> Ok (Read path)
   | `Assoc [ ("write", `Assoc [ ("path", `String path); ("content", `String content) ]) ] ->
@@ -401,7 +462,7 @@ let tool_of_json (json : Yojson.Safe.t) : (tool, string) result =
         rights (Ok [])
       |> Result.map (fun rights -> Duplicate { handle; copy; rights })
   | `Assoc [ ("send", `Assoc [ ("end", through); ("message", message) ]) ] ->
-      Result.bind (end_ through) (fun through ->
+      Result.bind (end_of_json through) (fun through ->
           Result.map (fun message -> Send { through; message }) (of_json message))
-  | `Assoc [ ("receive", at) ] -> Result.map (fun at -> Receive at) (end_ at)
+  | `Assoc [ ("receive", at) ] -> Result.map (fun at -> Receive at) (end_of_json at)
   | other -> Error ("not a recorded tool: " ^ Yojson.Safe.to_string other)

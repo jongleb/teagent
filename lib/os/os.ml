@@ -695,25 +695,7 @@ let imaged version os =
                ( "handles",
                  `List
                    (List.map
-                      (fun (name, (handle : Kernel.Handle.t)) ->
-                        `Assoc
-                          [
-                            ("name", `String name);
-                            (match handle.reaches with
-                            | Project -> ("fs", `String ".")
-                            | Under directory -> ("fs", `String (directory :> string))
-                            | Shell -> ("shell", `Null)
-                            | Server server -> ("server", `String server)
-                            | End { channel; side } ->
-                                ( "end",
-                                  `Assoc
-                                    ((match channel with
-                                     | Made number -> [ ("made", `Int number) ]
-                                     | Hosted { name; protocol } ->
-                                         [ ("hosted", `String name); ("protocol", `String protocol) ])
-                                    @ [ ("side", `String (match side with First -> "first" | Second -> "second")) ]) ));
-                            ("rights", texts (List.map Kernel.Right.name handle.rights));
-                          ])
+                      (fun (name, handle) -> Value.held_to_json name handle)
                       os.allows.handles) )
              and roots = ("roots", texts (List.map (fun (root : Tools.Root.t) -> root.name) os.roots)) in
              match version with

@@ -781,7 +781,13 @@ let interpret process handler program state (task : Value.task) =
             | Open _ | Duplicate _ | Send _ | Receive _ -> [ Error "a channel or a copy is made only by the kernel" ]
             | Shell _ | Call _ | Enter _ | Leave -> [])
         with
-        | None -> called tool Fun.id
+        | None ->
+            let+ outcome, state = called tool Fun.id in
+            (match (tool, outcome) with
+            | Enter _, Finished (Ok _) -> Kernel.Process.entered process
+            | Leave, Finished _ -> Kernel.Process.left process
+            | _, (Finished _ | Stopped _ | Reached _) -> ());
+            (outcome, state)
         | Some reason -> refused reason)
     | Held { handle; presented; asked } -> (
         let inside (directory : Tools.Path.t) path = (directory :> string) ^ "/" ^ path in
@@ -849,19 +855,58 @@ let interpret process handler program state (task : Value.task) =
               | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ ->
                   Error "this call does not go through a handle")
         | Sending message ->
-            let rec code (value : Value.t) =
+            let rec packed (value : Value.t) : (Value.t, string) result =
+              let each items =
+                List.fold_right
+                  (fun item found -> Result.bind found (fun found -> Result.map (fun item -> item :: found) (packed item)))
+                  items (Ok [])
+              in
               match value with
-              | V_closure _ | V_task _ -> Some "a message cannot carry a function or a task"
-              | V_list items | V_tuple items -> List.find_map code items
-              | V_record fields -> List.find_map (fun (_, value) -> code value) fields
-              | V_constr { arguments; _ } -> List.find_map code arguments
-              | V_labelled { value; _ } -> code value
-              | V_number _ | V_string _ | V_char _ | V_bool _ | V_unit | V_json _ -> None
+              | V_closure _ | V_task _ -> Error "a message cannot carry a function or a task"
+              | V_constr
+                  { constructor = { module_name = "Agent"; name = "Handle" }; arguments = [ V_number number; V_record tokens ] }
+                ->
+                  let presented = List.filter_map (fun (token, _) -> Kernel.Right.of_name token) tokens in
+                  Result.map
+                    (fun (name, handle) -> Value.carried ~name handle)
+                    (Kernel.Process.narrowed process ~number:(Float.to_int number) ~presented presented)
+              | V_list items -> Result.map (fun items -> Value.V_list items) (each items)
+              | V_tuple items -> Result.map (fun items -> Value.V_tuple items) (each items)
+              | V_record fields ->
+                  Result.map
+                    (fun values -> Value.V_record (List.map2 (fun (field, _) value -> (field, value)) fields values))
+                    (each (List.map snd fields))
+              | V_constr { constructor; arguments } ->
+                  Result.map (fun arguments -> Value.V_constr { constructor; arguments }) (each arguments)
+              | V_labelled { sources; value } -> Result.map (fun value -> Value.V_labelled { sources; value }) (packed value)
+              | V_number _ | V_string _ | V_char _ | V_bool _ | V_unit | V_json _ -> Ok value
             in
             through Send
               (channel (fun through ->
-                   Option.fold ~none:(Ok (Value.Send { through; message }, Fun.id)) ~some:Result.error (code message)))
-        | Receiving -> through Receive (channel (fun at -> Ok (Value.Receive at, Fun.id)))
+                   Result.map (fun message -> (Value.Send { through; message }, Fun.id)) (packed message)))
+        | Receiving ->
+            let rec unpacked (value : Value.t) : Value.t =
+              match value with
+              | V_constr { constructor = { module_name = "Agent"; name = "Carried" }; arguments = [ V_json held; tokens ] } ->
+                  Result.fold
+                    ~ok:(fun named ->
+                      let number = Kernel.Process.next process in
+                      Kernel.Process.holding process [ named ];
+                      Value.V_constr
+                        {
+                          constructor = { module_name = "Agent"; name = "Handle" };
+                          arguments = [ V_number (Float.of_int number); tokens ];
+                        })
+                    ~error:(fun _ -> value)
+                    (Value.held_of_json held)
+              | V_list items -> V_list (List.map unpacked items)
+              | V_tuple items -> V_tuple (List.map unpacked items)
+              | V_record fields -> V_record (List.map (fun (field, value) -> (field, unpacked value)) fields)
+              | V_constr { constructor; arguments } -> V_constr { constructor; arguments = List.map unpacked arguments }
+              | V_labelled { sources; value } -> V_labelled { sources; value = unpacked value }
+              | V_number _ | V_string _ | V_char _ | V_bool _ | V_unit | V_json _ | V_closure _ | V_task _ -> value
+            in
+            through Receive (channel (fun at -> Ok (Value.Receive at, unpacked)))
         | Duplicating { kept; record } -> (
             match Kernel.Process.narrowed process ~number:handle ~presented kept with
             | Error reason -> refused reason

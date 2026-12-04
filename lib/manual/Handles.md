@@ -19,3 +19,6 @@ project or outside it, or the shell, and its type shows what it may do there.
   the OS grants, such as `steer : Handle (End String) { receive : Receive }`, talks to the host:
   `receive steer` waits for what the person or the IDE sends. `channel` opens a channel of the
   program's own and gives both ends: `channel |> andThen (\( mine, theirs ) -> ...)`.
+- A message may carry a handle: `send out layer` gives `layer` to whoever receives from the other
+  end, with no more rights than this copy has. What a `spawn`ed child makes ends with it; to keep
+  a handle it made, the child sends it to its parent through a channel.

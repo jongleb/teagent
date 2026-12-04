@@ -82,9 +82,15 @@ module Table = struct
 end
 
 module Process = struct
-  type t = { bound : string list; held : (string * Handle.t) Dynarray.t }
+  type entry = Holding of string * Handle.t | Ended of string
+  type t = { bound : string list; held : entry Dynarray.t; mutable children : int list }
 
-  let of_table (table : Table.t) = { bound = table.bound; held = Dynarray.of_array table.handles }
+  let of_table (table : Table.t) =
+    {
+      bound = table.bound;
+      held = Dynarray.of_array (Array.map (fun (name, handle) -> Holding (name, handle)) table.handles);
+      children = [];
+    }
 
   let ambient process path =
     match Tools.place path with
@@ -97,17 +103,22 @@ module Process = struct
         Option.fold ~none:(Error reason)
           ~some:(fun _ -> Ok path)
           (Dynarray.find_opt
-             (fun (_, (handle : Handle.t)) ->
-               match handle.reaches with
-               | Under directory -> List.mem Right.Write handle.rights && Object.holds directory path
-               | Project | Shell | Server _ | End _ -> false)
+             (function
+               | Holding (_, (handle : Handle.t)) -> (
+                   match handle.reaches with
+                   | Under directory -> List.mem Right.Write handle.rights && Object.holds directory path
+                   | Project | Shell | Server _ | End _ -> false)
+               | Ended _ -> false)
              process.held))
       (ambient process path)
 
   let entry process number =
     match number >= 1 && number <= Dynarray.length process.held with
     | false -> Error (Printf.sprintf "there is no handle numbered %d" number)
-    | true -> Ok (Dynarray.get process.held (number - 1))
+    | true -> (
+        match Dynarray.get process.held (number - 1) with
+        | Holding (name, handle) -> Ok (name, handle)
+        | Ended name -> Error (Printf.sprintf "the handle %s was made by a child process and ended with it" name))
 
   let reached process ~number ~presented right =
     Result.bind (entry process number) (fun (name, (handle : Handle.t)) ->
@@ -130,7 +141,21 @@ module Process = struct
       (entry process number)
 
   let next process = Dynarray.length process.held + 1
-  let holding process handles = Dynarray.append_list process.held handles
+  let holding process handles =
+    Dynarray.append_list process.held (List.map (fun (name, handle) -> Holding (name, handle)) handles)
+
+  let entered process = process.children <- Dynarray.length process.held :: process.children
+
+  let left process =
+    match process.children with
+    | [] -> ()
+    | from :: rest ->
+        process.children <- rest;
+        Dynarray.iteri
+          (fun index -> function
+            | Holding (name, _) when index >= from -> Dynarray.set process.held index (Ended name)
+            | Holding _ | Ended _ -> ())
+          process.held
 end
 
 module Channels = struct

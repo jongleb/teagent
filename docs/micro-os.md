@@ -451,6 +451,20 @@ for program channels and for ends the host grants.
   innermost first, and the `receive` itself is not logged. A property test kills sessions
   blocked in `receive` at several depths of `spawn`, after several messages already received,
   and checks the journal and its replay.
+- **Handles in messages.** `send` takes each `Handle` in the message out of the sender's table,
+  narrowed to the copy presented, and logs it as `Agent.Carried` with the handle's JSON;
+  `receive` gives it the receiver's next number. So a handle moves to another process with at
+  most its rights, and the log and its replay number it the same. A host hands a handle to a
+  running session the same way, with `Value.carried`: this is sharing as a handle (TeaIDE's
+  collaboration design). A property test sends handles with random rights from the host and
+  checks that the program can do exactly what they allow, live and in replay.
+- **A child's table.** A spawned child starts with its parent's handles (what its task can
+  name), and what it makes or receives ends with it at `Leave`: the parent that uses one is
+  `Denied`, and numbers are never given twice. To give its parent a handle, the child sends it
+  through a channel. A test checks the numbering, the ended handle and the one sent out.
+- **Resuming.** The journal answers `open`, `send` and `receive` on a program's own channel from
+  the log and still makes them through the host's channels, so a session resumed at any point of
+  its log finds the messages sent before that point. A property test resumes from every cut.
 - **Steering (R-T12).** The host opens a channel of its own, `End { channel = Hosted { name;
   protocol }; side }`, grants one end to the OS by name (`Os.granting [ ("steer", ...) ]`, which
   needs no other handle to derive it from, and refuses an end of a program's channel), and
@@ -486,13 +500,9 @@ is these calls and the `end` handles of the image.
 - A shell sees no root. A command that has to work on the person's layer, such as a formatter,
   would need the root in its clone; that is a handle with `exec` over a root, not built yet.
 - The profile JSON and the command line bind no roots; only a host does, through `Os.binding`.
-- A channel whose two ends the program holds keeps its messages in the host's `Kernel.Channels`.
-  When a session resumes from a log, the sends the log answered were not made again, so a
-  message sent before the end of the log and received after it is lost. Should a replay put the
-  logged sends of such channels back?
-- A spawned child shares its parent's table. Should a child get a table of its own, holding only
-  what its parent hands it, the way Zircon processes do?
-- A message may hold a `Handle` value, and the receiver sees only a number: handles do not move
-  between processes yet. Moving them is what makes channels the way to hand out authority.
+- A handle on a root reaches files only in a session whose workspace binds that root. Should a
+  carried handle bring its root with it?
+- A child starts with all its parent's handles, not only those its task names; finding the
+  handles a closure holds would narrow it further.
 - Budgets are now both: the boot layer's count of calls belongs to the OS, the quota to the job,
   and each stops work on its own.

@@ -54,7 +54,8 @@ module Table : sig
 end
 
 (** The handles one running program holds: the OS's, numbered from 1 in order, then the channel
-    ends and copies it made, numbered on. *)
+    ends, copies and received handles it made, numbered on. A spawned child starts with its
+    parent's, and what it makes ends with it; a number is never given twice. *)
 module Process : sig
   type t
 
@@ -65,6 +66,8 @@ module Process : sig
   val narrowed : t -> number:int -> presented:Right.t list -> Right.t list -> (string * Handle.t, string) result
   val next : t -> int
   val holding : t -> (string * Handle.t) list -> unit
+  val entered : t -> unit
+  val left : t -> unit
 end
 
 (** The messages waiting at the channel ends one host serves, kept outside every program. *)

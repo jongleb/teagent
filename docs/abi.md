@@ -95,7 +95,10 @@ end sends, the other receives, in order. `p` is the channel's protocol: a messag
 type does not compile. A host may grant an end of a channel it opened, with the protocol it
 chose: `steer : Handle (End String) { receive : Receive }`; the host writes into the other end,
 which is how it steers a running session. `receive` waits until a message arrives. A message
-cannot hold a function or a task (`Denied`). A host that serves no channels refuses `send` and
+cannot hold a function or a task (`Denied`). It may hold handles: `send` takes each one out of
+the sender's table, no wider than the copy presented, and `receive` puts it in the receiver's
+under the next number, so a handle moves to another process with at most the rights it had. A
+host hands one over the same way, putting `Value.carried ~name handle` into the end it writes. A host that serves no channels refuses `send` and
 `receive` with `Denied`. A path through a handle
 on a directory is relative to that directory; `..` is refused, and `grepIn` gives paths relative
 to it too.
@@ -117,7 +120,10 @@ the runtime checks the number against the OS's table, and the right the call nee
 server's call, which must also be one of that server's, `model.*` for the model, `send` and
 `receive` on a channel end) against both the table and the copy. The table belongs to the running
 program: it starts as the OS's handles, numbered from 1 in order, and grows with each copy and
-each channel the program makes; a spawned child shares its parent's. A call that fails the check fails with `Denied` and reaches nothing: not the
+each channel and handle the program makes or receives. A spawned child starts with its parent's
+table, and what it makes or receives ends when it does: a parent that uses such a handle after
+the child returned it is `Denied`, and no number is ever given twice. To keep a handle a child
+made, the child sends it to its parent through a channel. A call that fails the check fails with `Denied` and reaches nothing: not the
 person's rules, not the budget, not the journal. A call that passes becomes the plain call of the
 table above, with the directory joined to its path, and goes on from there; the log records that
 plain call. The calls of the table below have no plain form and are made only this way:
@@ -128,6 +134,14 @@ plain call. The calls of the table below have no plain form and are made only th
 | `channel` | Pure | `{"open": n}`, the ends numbered `n` and `n + 1` |
 | `send` | Pure | `{"send": {"end": end, "message": value}}` |
 | `receive` | Pure | `{"receive": end}`, the message as its result |
+
+A handle inside a message is logged in the sender's form, as the value
+`{"constr": {"module": "Agent", "name": "Carried", "arguments": [{"json": handle}, rights]}}`,
+where `handle` is the form of the image's `handles` (`{"name", "fs" | "shell" | "server" |
+"end", "rights"}`) and `rights` the record of tokens. A replay answers `receive` with it and
+numbers the handle the same. When a session resumes from a log, the calls on a channel whose
+two ends the program opened are made again through the host's channels as the log answers
+them, so a message sent before the end of the log is still there to receive after it.
 
 An `end` is `{"made": n, "side": "first"}` for a channel the program opened at `n`, or
 `{"hosted": name, "protocol": type, "side": "second"}` for one the host opened; `first` is the

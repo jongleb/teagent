@@ -24,6 +24,7 @@ type response =
       (** A file's text, and the version [Stat] would give for it, if the server keeps one. *)
   | Done  (** The write or the removal is done. *)
   | Found of found list
+  | Cut of { found : found list; why : string }  (** The lines a search found before it stopped early, and why it stopped. *)
   | Stated of string  (** The file's version now. *)
   | Missing of string  (** Nothing is at this path. *)
   | Refused of string  (** The server does not allow it, and why. *)

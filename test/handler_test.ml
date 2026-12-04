@@ -745,12 +745,12 @@ let () =
            (fun (path, text) -> Out_channel.with_open_text (Filename.concat workspace path) (fun channel -> Out_channel.output_string channel text))
            [ (".gitignore", "*.exe\nbuild/\n"); ("old.exe", "old\n"); ("kept.exe", "kept\n") ];
          let made = Sys.command (Printf.sprintf "cd %s && git init -q && git add -f kept.exe" (Filename.quote workspace)) in
-         let ran, written, unkept =
+         let ran, written, notes =
            Lwt_main.run
              (Tools.contained (Tools.at workspace) []
                 "printf a > cli.exe && mkdir build && printf b > build/out && printf c > src.ml && printf d > kept.exe && rm old.exe && printf e > .cache && echo done")
          in
-         match (made, List.sort compare (List.map (fun (change : Tools.change) -> (change.path :> string)) written), ran.out, Tools.noted unkept) with
+         match (made, List.sort compare (List.map (fun (change : Tools.change) -> (change.path :> string)) written), ran.out, Tools.noted notes) with
          | ( 0,
              [ "kept.exe"; "src.ml" ],
              "done\n",

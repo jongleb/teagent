@@ -9,7 +9,7 @@ type step = {
   tool : Value.tool;
   result : (Value.t, Value.t) result;
   staged : Tools.change list;  (** What it added to the changes to apply. *)
-  unkept : Tools.unkept list;  (** What its command wrote that was not staged. *)
+  notes : Tools.note list;  (** What its command wrote that was not staged. *)
   after : Handler.Overlay.t;  (** The whole overlay after it, scratch included. *)
 }
 

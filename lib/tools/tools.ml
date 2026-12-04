@@ -256,15 +256,20 @@ let located workspace access (path : Path.t) =
 
 type found = { path : string; line : int; text : string }
 type ran = { out : string; code : int }
-type unkept = Dotted of string | Ignored of string
+type note = Dotted of string | Ignored of string | Cut of { glob : string; why : string }
 
-let noted unkept =
+let noted notes =
   List.filter_map
     (fun (why, paths) -> match paths with [] -> None | _ :: _ -> Some ("Not kept, because " ^ why ^ ": " ^ String.concat ", " paths))
     [
-      ("names starting with a dot are not part of the project", List.filter_map (function Dotted path -> Some path | Ignored _ -> None) unkept);
-      ("git ignores them", List.filter_map (function Ignored path -> Some path | Dotted _ -> None) unkept);
+      ("names starting with a dot are not part of the project", List.filter_map (function Dotted path -> Some path | Ignored _ | Cut _ -> None) notes);
+      ("git ignores them", List.filter_map (function Ignored path -> Some path | Dotted _ | Cut _ -> None) notes);
     ]
+  @ List.filter_map
+      (function
+        | Cut { glob; why } -> Some ("The search of " ^ glob ^ " stopped before the end, so its matches are only some of them: " ^ why)
+        | Dotted _ | Ignored _ -> None)
+      notes
 type change = { path : Path.t; before : string option; after : string option }
 
 let failed path = function
@@ -294,7 +299,7 @@ let asked path (server : Root.served) request =
       | Scheme.Refused why -> Error (`Tools (Denied ((path :> string) ^ ": " ^ why)))
       | Missing _ -> Error (`Tools (Not_found (path :> string)))
       | Unavailable why -> Error (`Tools (Unavailable ((path :> string) ^ ": the mount is offline: " ^ why)))
-      | (Listing _ | Contents _ | Done | Found _ | Stated _ | Unsupported) as answered -> Ok answered)
+      | (Listing _ | Contents _ | Done | Found _ | Cut _ | Stated _ | Unsupported) as answered -> Ok answered)
     (Lwt.catch
        (fun () -> server.answer request)
        (function
@@ -319,7 +324,7 @@ let read workspace (path : Path.t) =
                 ~some:(fun version -> Hashtbl.replace server.versions inside (Digest.string text, version))
                 version;
               Ok text
-          | Ok (Listing _ | Done | Found _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
+          | Ok (Listing _ | Done | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
               unexpected path
           | Error _ as failed -> failed)
         (asked path server (Read inside))
@@ -362,7 +367,7 @@ let write workspace (path : Path.t) content =
           | Ok Scheme.Done ->
               Hashtbl.remove server.versions inside;
               Ok ()
-          | Ok (Listing _ | Contents _ | Found _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
+          | Ok (Listing _ | Contents _ | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
               unexpected path
           | Error _ as failed -> failed)
         (asked path server (Write { path = inside; text = content }))
@@ -402,7 +407,7 @@ let placed workspace change =
               | Ok Scheme.Done | Error (`Tools (Not_found _)) ->
                   Hashtbl.remove server.versions inside;
                   Ok ()
-              | Ok (Listing _ | Contents _ | Found _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
+              | Ok (Listing _ | Contents _ | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
                   unexpected change.path
               | Error _ as failed -> failed)
             (asked change.path server (Remove inside))
@@ -606,14 +611,16 @@ let grep workspace ~pattern ~glob =
         | Error _, Ok _ -> found)
       texts (Ok [])
   in
+  let whole = Lwt.map (Result.map (fun found -> (found, []))) in
   match place glob with
-  | `Project -> Lwt.bind (walked workspace.root "") (fun files -> scanned (List.map fst files))
+  | `Project -> whole (Lwt.bind (walked workspace.root "") (fun files -> scanned (List.map fst files)))
   | `Root name -> (
       match List.find_opt (fun (root : Root.t) -> String.equal root.name name) workspace.roots with
-      | None -> Lwt.return (Ok [])
+      | None -> Lwt.return (Ok ([], []))
       | Some { backing = Directory directory; _ } ->
-          Lwt.bind (walked directory "") (fun files ->
-              scanned (List.map (fun (path, _) -> "/" ^ name ^ "/" ^ path) files))
+          whole
+            (Lwt.bind (walked directory "") (fun files ->
+                 scanned (List.map (fun (path, _) -> "/" ^ name ^ "/" ^ path) files)))
       | Some { backing = Served server; _ } -> (
           let prefix = "/" ^ name ^ "/" in
           let inside =
@@ -621,19 +628,20 @@ let grep workspace ~pattern ~glob =
             | true -> String.sub glob (String.length prefix) (String.length glob - String.length prefix)
             | false -> ""
           in
+          let matched found =
+            List.sort compare
+            @@ List.filter_map
+                 (fun (found : Scheme.found) ->
+                   match Result.map (fun path -> (path, mounted workspace path)) (Path.of_rooted (prefix ^ found.path)) with
+                   | Ok (path, (None | Some (Readonly | Scratch))) ->
+                       Some { path = (path :> string); line = found.line; text = found.text }
+                   | Ok (_, Some Hidden) | Error _ -> None)
+                 found
+          in
           let* searched = asked glob server (Search { pattern; glob = inside }) in
           match searched with
-          | Ok (Found found) ->
-              Lwt.return
-                (Ok
-                   (List.sort compare
-                   @@ List.filter_map
-                      (fun (found : Scheme.found) ->
-                        match Result.map (fun path -> (path, mounted workspace path)) (Path.of_rooted (prefix ^ found.path)) with
-                        | Ok (path, (None | Some (Readonly | Scratch))) ->
-                            Some { path = (path :> string); line = found.line; text = found.text }
-                        | Ok (_, Some Hidden) | Error _ -> None)
-                      found))
+          | Ok (Found found) -> Lwt.return (Ok (matched found, []))
+          | Ok (Cut { found; why }) -> Lwt.return (Ok (matched found, [ Cut { glob; why } ]))
           | Ok Unsupported ->
               let rec listed folder =
                 let* answered = asked (prefix ^ folder) server (List folder) in
@@ -650,14 +658,14 @@ let grep workspace ~pattern ~glob =
                       (fun paths collected -> Result.bind collected (fun collected -> Result.map (fun paths -> paths @ collected) paths))
                       nested (Ok [])
                 | Error (`Tools (Unavailable _)) as offline -> Lwt.return offline
-                | Ok (Contents _ | Done | Found _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _)
+                | Ok (Contents _ | Done | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _)
                 | Error _ ->
                     Lwt.return (Ok [])
               in
-              Lwt.bind (listed "") (function Error _ as offline -> Lwt.return offline | Ok paths -> scanned paths)
+              whole (Lwt.bind (listed "") (function Error _ as offline -> Lwt.return offline | Ok paths -> scanned paths))
           | Error (`Tools (Unavailable _)) as offline -> Lwt.return offline
           | Ok (Listing _ | Contents _ | Done | Stated _ | Missing _ | Refused _ | Unavailable _) | Error _ ->
-              Lwt.return (Ok [])))
+              Lwt.return (Ok ([], []))))
 
 let ran_in ~cwd ?env program arguments =
   Lwt.catch
@@ -1442,7 +1450,7 @@ let commit workspace changes =
             | _, Ok Unsupported -> reread ()
             | _, Error (`Tools (Unavailable why)) -> Lwt.return (`Offline why)
             | _, Error (`Tools (Denied _) as denied) -> Lwt.return (`Denied denied)
-            | _, (Ok (Listing _ | Contents _ | Done | Found _ | Stated _ | Missing _ | Refused _ | Unavailable _) | Error _)
+            | _, (Ok (Listing _ | Contents _ | Done | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unavailable _) | Error _)
               ->
                 Lwt.return (`Moved (change.path :> string))))
     | None ->

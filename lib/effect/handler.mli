@@ -5,7 +5,7 @@ module Overlay : sig
   val empty : t
   val changes : t -> Tools.change list
   val since : t -> t -> Tools.change list
-  val unkept : t -> t -> Tools.unkept list
+  val notes : t -> t -> Tools.note list
   val after : t -> Value.tool -> Tools.change list -> t
   val diff : Tools.change list -> string
 

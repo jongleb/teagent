@@ -2779,7 +2779,7 @@ let () =
                   in
                   let found =
                     List.sort_uniq compare
-                      (List.map (fun (found : Tools.found) -> found.path) (Result.value ~default:[] (Lwt_main.run (Tools.grep workspace ~pattern:"." ~glob:"/scratch/**"))))
+                      (List.map (fun (found : Tools.found) -> found.path) (Result.fold ~ok:fst ~error:(fun _ -> []) (Lwt_main.run (Tools.grep workspace ~pattern:"." ~glob:"/scratch/**"))))
                   in
                   kept
                   && found
@@ -2897,6 +2897,7 @@ let () =
             Lwt.return
               (match (!online, request) with
               | false, _ -> Scheme.Unavailable "the ssh link dropped"
+              | true, Search { pattern = "cut"; _ } -> Cut { found = [ { path = "readme.md"; line = 1; text = "cut" } ]; why = "it stops at 1 match" }
               | true, Search { pattern; glob } ->
                   Found
                     (Hashtbl.fold
@@ -2928,6 +2929,15 @@ let () =
             (outcome, List.sort compare !asked)
           in
           let searched, searching = during (fun () -> Tools.grep workspace ~pattern:"parse_config" ~glob:"/work/**") in
+          let cut =
+            match
+              Lwt_main.run
+                ((Handler.staged workspace Handler.Contained).perform (Grep { pattern = "cut"; glob = "/work/**" }) []
+                   Handler.Overlay.empty)
+            with
+            | Handler.Performed (Ok (V_list [ _ ]), after) -> Tools.noted (Handler.Overlay.notes Handler.Overlay.empty after)
+            | Performed _ | Blocked | Exhausted -> []
+          in
           let config = Result.get_ok (Lwt_main.run (Tools.read workspace (at "api/config.ml"))) in
           let main = Result.get_ok (Lwt_main.run (Tools.read workspace (at "api/main.ml"))) in
           let edits =
@@ -2976,14 +2986,14 @@ let () =
             | _ -> None
           in
           match
-            ( (Result.map (List.map (fun (found : Tools.found) -> found.path)) searched, searching),
+            ( (Result.map (fun (found, notes) -> (List.map (fun (found : Tools.found) -> found.path) found, notes)) searched, searching),
               (committed, committing),
               (clashed, clashing),
               (offline_read, offline_grep, offline_commit, offline_committing),
               Result.to_option handled |> Option.map offline_text |> Option.join,
-              (Result.map List.length walked, List.length walking, !most) )
+              (Result.map (fun (found, _) -> List.length found) walked, List.length walking, !most) )
           with
-          | ( (Ok [ "/work/api/config.ml"; "/work/api/main.ml" ], [ "search" ]),
+          | ( (Ok ([ "/work/api/config.ml"; "/work/api/main.ml" ], []), [ "search" ]),
               (Ok (), [ "stat"; "stat"; "stat"; "write"; "write"; "write" ]),
               (Error (`Tools (Tools.Conflict _)), [ "stat" ]),
               ( Error (`Tools (Tools.Unavailable _)),
@@ -2992,13 +3002,14 @@ let () =
                 [ "read" ] ),
               Some text,
               (Ok 0, 20, most) )
-            when holds "try again later" why && holds "the mount is offline" text && holds "try again later" text && most > 1 && most <= 8
+            when cut = [ "The search of /work/** stopped before the end, so its matches are only some of them: it stops at 1 match" ]
+                 && holds "try again later" why && holds "the mount is offline" text && holds "try again later" text && most > 1 && most <= 8
                  && Hashtbl.find_opt files "api/config.ml" = Some "changed remotely\n" ->
               ()
           | (found, searching), (_, committing), (_, clashing), (_, _, _, offline), _, (_, walking, most) ->
               failwith
                 (Printf.sprintf "remote: search [%s] asked [%s]; commit asked [%s]; clash asked [%s]; offline asked [%s]; walk %d requests, %d at once"
-                   (match found with Ok found -> String.concat ", " found | Error _ -> "error")
+                   ((match found with Ok (found, _) -> String.concat ", " found | Error _ -> "error") ^ "; cut: " ^ String.concat " " cut)
                    (String.concat ", " searching) (String.concat ", " committing) (String.concat ", " clashing)
                    (String.concat ", " offline) walking most) );
       ( "an attached client sees how far past its quota a job went",

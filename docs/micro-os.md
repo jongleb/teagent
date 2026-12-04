@@ -316,7 +316,9 @@ protocol (`docs/live.md`, "Servers of a scheme"), and a program's server is moun
 `Denied`, mounts such as `Hidden` on `/scratch/private` hold, and every call through it is
 journaled as the plain call it became. `Tools.read` asks `Read`, and keeps the version a
 `Contents` carries. `Tools.grep` asks `Search` once; a server that answers `Unsupported` is walked
-with `List` and `Read` instead. A write or an edit is staged in the overlay like any other: the
+with `List` and `Read` instead. A server that stops a search early answers `Cut { found; why }`:
+the program gets the lines found, and the run's report says the matches are only some of them,
+and why (a `Tools.Cut` note). A write or an edit is staged in the overlay like any other: the
 server sees it only when the person approves the diff and `Tools.commit` asks `Write` or `Remove`,
 after checking that the file is still what the overlay started from: by `Stat` against the version
 kept from the read, or, when there is none or the server does not answer `Stat`, by reading it

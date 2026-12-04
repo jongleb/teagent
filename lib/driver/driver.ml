@@ -9,7 +9,7 @@ type event =
       tool : Value.tool;
       result : (Value.t, Value.t) result;
       staged : Tools.change list;
-      unkept : Tools.unkept list;
+      notes : Tools.note list;
     }
   | Deferred of Value.tool
   | Exhausted of Value.tool
@@ -132,7 +132,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
        ]
       @ List.map (fun example -> "An example program:\n\n```elm\n" ^ example ^ "```") Examples.all))
   in
-  let performed = ref [] and unkept = ref [] in
+  let performed = ref [] and notes = ref [] in
   let watched =
     Handler.booted ~untrusted:(Os.untrusted world.os) (Os.view world.os).boot ~class_of:(Os.class_of world.os)
       ~rules:(fun tool sources -> Os.decided world.os !performed tool sources)
@@ -167,9 +167,9 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                   (match step with
                   | Handler.Performed (result, after) ->
                       performed := tool :: !performed;
-                      let left = Handler.Overlay.unkept overlay after in
-                      unkept := !unkept @ left;
-                      Performed { tool; result; staged = Handler.Overlay.since overlay after; unkept = left }
+                      let left = Handler.Overlay.notes overlay after in
+                      notes := !notes @ left;
+                      Performed { tool; result; staged = Handler.Overlay.since overlay after; notes = left }
                   | Handler.Blocked -> Deferred tool
                   | Handler.Exhausted -> Exhausted tool)
               in
@@ -303,7 +303,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
       | `Conflicted reason -> Ok (history, "The changes could not be applied: " ^ reason, [])
     in
     let rec ran history run =
-      unkept := [];
+      notes := [];
       let* went =
         Run.run run ~fuel ~space:(Os.view !os).space ~seen:(List.concat_map Value.sources !performed) watched ~settle:(fun overlay -> Lwt.map (Result.map ignore) (settled overlay))
       in
@@ -325,7 +325,7 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                  ~ok:(fun withheld ->
                    Ok
                      ( history,
-                       String.concat "\n\n" (("main finished with:\n" ^ text) :: Tools.noted !unkept)
+                       String.concat "\n\n" (("main finished with:\n" ^ text) :: Tools.noted !notes)
                        ^ (match withheld with
                        | [] -> ""
                        | _ :: _ ->
@@ -724,7 +724,7 @@ let event_of_json (json : Yojson.Safe.t) =
             | other -> Error ("not a recorded result: " ^ Yojson.Safe.to_string other))
             (fun result ->
               Result.map
-                (fun staged -> Performed { tool; result; staged; unkept = [] })
+                (fun staged -> Performed { tool; result; staged; notes = [] })
                 (List.fold_right
                    (fun change collected ->
                      Result.bind collected (fun rest ->

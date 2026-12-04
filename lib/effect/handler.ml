@@ -14,13 +14,13 @@ module Overlay = struct
   type t = {
     frame : frame;
     parents : frame list;
-    unkept : Tools.unkept list;  (** What commands wrote and the overlay did not take, newest first. *)
+    notes : Tools.note list;  (** What commands wrote and the overlay did not take, newest first. *)
   }
 
-  let empty = { frame = { staged = Paths.empty; scratch = Paths.empty; mounts = [] }; parents = []; unkept = [] }
+  let empty = { frame = { staged = Paths.empty; scratch = Paths.empty; mounts = [] }; parents = []; notes = [] }
 
-  let unkept earlier later =
-    List.rev (List.filteri (fun index _ -> index < List.length later.unkept - List.length earlier.unkept) later.unkept)
+  let notes earlier later =
+    List.rev (List.filteri (fun index _ -> index < List.length later.notes - List.length earlier.notes) later.notes)
   let staged frame = List.map snd (Paths.bindings frame.staged)
   let changes overlay = staged (List.fold_left (fun _ parent -> parent) overlay.frame overlay.parents)
 
@@ -305,7 +305,7 @@ let run workspace =
                  (fun edited -> seen (Result.map (fun () -> Value.V_unit) edited))
                  (Tools.edit workspace path ~old ~new_)))
     | Grep { pattern; glob } ->
-        performed (Lwt.map (fun found -> seen (Result.map matches found)) (Tools.grep workspace ~pattern ~glob))
+        performed (Lwt.map (fun found -> seen (Result.map (fun (found, _) -> matches found) found)) (Tools.grep workspace ~pattern ~glob))
     | Shell command -> performed (Lwt.map (fun done_ -> Ok (ran done_)) (Tools.shell workspace command))
     | Call { name; argument } -> performed (Device.perform workspace ~name argument)
     | Open _ | Duplicate _ -> performed (Lwt.return (Ok Value.V_unit))
@@ -483,10 +483,11 @@ let staged workspace shell =
                 | Error _ as failure -> kept failure)
               (current overlay path))
     | Grep { pattern; glob } ->
-        let+ on_disk = Tools.grep (within overlay) ~pattern ~glob in
-        kept
+        let+ searched = Tools.grep (within overlay) ~pattern ~glob in
+        Performed
+          ( seen
           (Result.map
-             (fun on_disk ->
+             (fun (on_disk, _) ->
               (matches
                  (List.sort
                     (fun (one : Tools.found) (other : Tools.found) ->
@@ -505,7 +506,8 @@ let staged workspace shell =
                               | (`Project | `Root _), (`Project | `Root _) -> [])
                             change.after)
                         (unhidden overlay)))))
-             on_disk)
+             searched),
+            Result.fold ~ok:(fun (_, notes) -> { overlay with notes = List.rev_append notes overlay.notes }) ~error:(fun _ -> overlay) searched )
     | Call { name; argument } ->
         Lwt.map
           (fun result -> Performed (result, overlay))
@@ -528,7 +530,7 @@ let staged workspace shell =
         | Open, _ :: _, [] -> Lwt.return Blocked
         | Contained, _, _ ->
             Lwt.map
-              (fun (done_, written, unkept) ->
+              (fun (done_, written, notes) ->
                 Performed
                   ( Ok (ran done_),
                     List.fold_left
@@ -538,7 +540,7 @@ let staged workspace shell =
                              ~some:(fun (earlier : Tools.change) -> earlier.before)
                              (Overlay.found overlay (change.path :> string)))
                           change.after)
-                      { overlay with unkept = List.rev_append unkept overlay.unkept }
+                      { overlay with notes = List.rev_append notes overlay.notes }
                       written ))
               (Tools.contained (within overlay) (unhidden overlay) command))
   in

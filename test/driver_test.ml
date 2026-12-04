@@ -456,7 +456,7 @@ let () =
              }
          in
          match
-           ( List.find_map (function Driver.Performed { result = Ok (V_record fields); unkept; _ } -> Some (List.assoc_opt "out" fields, unkept) | _ -> None) events,
+           ( List.find_map (function Driver.Performed { result = Ok (V_record fields); notes; _ } -> Some (List.assoc_opt "out" fields, notes) | _ -> None) events,
              List.find_map (function Driver.Ran text -> Some text | _ -> None) events )
          with
          | Some (Some (V_string "ok\n"), [ Tools.Dotted ".scratch" ]), Some ran
@@ -464,7 +464,7 @@ let () =
                   "main finished with:\n\"ok\\n\"\n\nNot kept, because names starting with a dot are not part of the project: .scratch" ->
              None
          | _, ran ->
-             Some ("notes: a note about unkept files went into out, or not into the report: " ^ Option.value ~default:"no report" ran));
+             Some ("notes: a note about notes files went into out, or not into the report: " ^ Option.value ~default:"no report" ran));
         (match (fetching ~net:[ "127.0.0.1" ], fetching ~net:[]) with
         | ( ( report,
               ([ Wrote _; Performed { tool = Call { name = "fetch.get"; _ }; _ }; Ran fetched; Answered _ ]

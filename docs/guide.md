@@ -185,7 +185,7 @@ leftovers and stay in the copy. Nor is a file your project's git ignores and doe
 such as a binary a test build left in `src/`. The command's `out` stays its own output: what was
 not kept is said apart, as `Not kept, because git ignores them: …` (or `because names starting
 with a dot are not part of the project`) after `main finished with` in the run's report, and in
-the `unkept` field of the call's `Performed` event, which the log does not record. The project's
+the `notes` field of the call's `Performed` event, which the log does not record. The project's
 own ignore rules decide, not the copy's, so a command cannot hide its changes by editing them.
 
 If neither `sandbox-exec` nor `bwrap` is on the machine, the command does not run and the

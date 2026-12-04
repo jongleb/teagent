@@ -15,7 +15,7 @@ type t = {
   mutable started : int;  (** How many runs this connection has begun. *)
   performed : Value.tool list ref;  (** The calls of this connection so far, newest first. *)
   carried : int ref;  (** Bytes the calls of this connection returned, written as Elm. *)
-  unkept : Tools.unkept list ref;  (** What the commands of the current run wrote that was not staged. *)
+  notes : Tools.note list ref;  (** What the commands of the current run wrote that was not staged. *)
   client : client ref;
   asking : (int, Device.consent Lwt.u) Hashtbl.t;  (** Questions sent to the client, by request id. *)
   person : Device.question -> Device.consent Lwt.t;
@@ -23,7 +23,7 @@ type t = {
 
 let start os tools ~send ~on =
   let performed = ref [] in
-  let carried = ref 0 and unkept = ref [] in
+  let carried = ref 0 and notes = ref [] in
   let client = ref Mute in
   let asking = Hashtbl.create 4 in
   let asked = ref 0 in
@@ -72,9 +72,9 @@ let start os tools ~send ~on =
                       performed := tool :: !performed;
                       carried :=
                         !carried + String.length (Value.to_elm (Result.fold ~ok:Fun.id ~error:Fun.id result));
-                      let left = Handler.Overlay.unkept overlay after in
-                      unkept := !unkept @ left;
-                      on (Driver.Performed { tool; result; staged = Handler.Overlay.since overlay after; unkept = left })
+                      let left = Handler.Overlay.notes overlay after in
+                      notes := !notes @ left;
+                      on (Driver.Performed { tool; result; staged = Handler.Overlay.since overlay after; notes = left })
                   | Handler.Blocked -> Lwt.return_unit
                   | Handler.Exhausted -> on (Driver.Exhausted tool)
                 in
@@ -88,7 +88,7 @@ let start os tools ~send ~on =
     started = 0;
     performed;
     carried;
-    unkept;
+    notes;
     client;
     asking;
     person;
@@ -340,7 +340,7 @@ let handled program json =
       | None -> performed run
     and performed run =
         let before = !(program.carried) in
-        program.unkept := [];
+        program.notes := [];
         let* outcome =
           Run.run run ~fuel:Run.unmetered ~space:(Os.view program.os).space ~seen:(List.concat_map Value.sources !(program.performed)) program.handler ~settle:(fun overlay ->
               Lwt.map (Result.map ignore) (applied (Handler.Overlay.changes overlay)))
@@ -363,7 +363,7 @@ let handled program json =
                     (sized (kept + String.length returned))
                     (sized kept)
             in
-            let body = String.concat "\n\n" (body :: Tools.noted !(program.unkept)) in
+            let body = String.concat "\n\n" (body :: Tools.noted !(program.notes)) in
             let* () = program.on (Ran body) in
             Lwt.map (reported body) (applied (Handler.Overlay.changes overlay))
         | Ok (Finished (Error (`Failed value)), _) ->
@@ -393,9 +393,9 @@ let handled program json =
               let* () = program.on (Filled { hole = Run.description hole; reply = code }) in
               let* () =
                 Lwt_list.iter_s
-                  (fun ({ tool; result; staged; unkept; _ } : Run.step) ->
-                    program.unkept := !(program.unkept) @ unkept;
-                    program.on (Performed { tool; result; staged; unkept }))
+                  (fun ({ tool; result; staged; notes; _ } : Run.step) ->
+                    program.notes := !(program.notes) @ notes;
+                    program.on (Performed { tool; result; staged; notes }))
                   (Run.performed hole)
               in
               went run)
@@ -445,7 +445,7 @@ let handled program json =
               | Shell _, Ok (V_record [ ("code", V_number code); ("out", V_string out) ]) ->
                   String.concat "\n"
                     (Printf.sprintf "%s\n[exit code %.0f]" out code
-                    :: Tools.noted (Handler.Overlay.unkept Handler.Overlay.empty overlay))
+                    :: Tools.noted (Handler.Overlay.notes Handler.Overlay.empty overlay))
               | Grep _, Ok (V_list found) ->
                   String.concat "\n"
                     (List.map

@@ -4,7 +4,7 @@ type step = {
   tool : Value.tool;
   result : (Value.t, Value.t) result;
   staged : Tools.change list;
-  unkept : Tools.unkept list;
+  notes : Tools.note list;
   after : Handler.Overlay.t;
 }
 type t = {
@@ -95,7 +95,7 @@ let run t ~fuel ~space ~seen (handler : Handler.Overlay.t Handler.t) ~settle =
                       tool;
                       result;
                       staged = Handler.Overlay.since overlay after;
-                      unkept = Handler.Overlay.unkept overlay after;
+                      notes = Handler.Overlay.notes overlay after;
                       after;
                     }
                     :: !performed

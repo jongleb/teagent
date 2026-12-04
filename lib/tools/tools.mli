@@ -93,17 +93,18 @@ val edit :
 val replaced :
   Path.t -> old:string -> new_:string -> string -> (string, [> `Tools of error ]) result
 
-val grep : t -> pattern:string -> glob:string -> (found list, [> `Tools of error ]) result Lwt.t
+(** What teagent says about a call apart from its result. *)
+type note =
+  | Dotted of string  (** A file a command wrote whose name starts with a dot; not staged. *)
+  | Ignored of string  (** A file a command wrote that git ignores, as it does build output; not staged. *)
+  | Cut of { glob : string; why : string }  (** A served root stopped a search before the end. *)
+
+val grep : t -> pattern:string -> glob:string -> (found list * note list, [> `Tools of error ]) result Lwt.t
 val search : pattern:string -> glob:string -> path:string -> string -> found list
 val shell : t -> string -> ran Lwt.t
 
-(** A file a contained command wrote that was not staged, and why. *)
-type unkept =
-  | Dotted of string  (** Its name starts with a dot, so it is not part of the project. *)
-  | Ignored of string  (** Git ignores it, as it does build output. *)
-
-val contained : t -> change list -> string -> (ran * change list * unkept list) Lwt.t
-val noted : unkept list -> string list
+val contained : t -> change list -> string -> (ran * change list * note list) Lwt.t
+val noted : note list -> string list
 
 val commit : t -> change list -> (unit, [> `Tools of error ]) result Lwt.t
 val redacted : string -> string

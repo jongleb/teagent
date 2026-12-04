@@ -9,7 +9,7 @@ type event =
       tool : Value.tool;
       result : (Value.t, Value.t) result;
       staged : Tools.change list;  (** What the tool added to the staged changes. *)
-      unkept : Tools.unkept list;  (** What its command wrote that was not staged; never logged. *)
+      notes : Tools.note list;  (** What its command wrote that was not staged; never logged. *)
     }
   | Deferred of Value.tool  (** The handler held the tool back until the changes are settled. *)
   | Exhausted of Value.tool  (** The budget of tool calls ran out at this tool. *)

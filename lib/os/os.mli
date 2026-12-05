@@ -34,7 +34,7 @@ val keeping : string list -> t -> t
 val withholding : Tools.withheld list -> t -> t
 val spaced : int -> t -> t
 val untrusting : string list -> t -> t
-val untrusted : t -> string list
+val untrusted : t -> Handler.outside list
 val moved : string -> t -> (t, string) result
 val within : parent:t -> t -> (t, string) result
 

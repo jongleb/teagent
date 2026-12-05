@@ -564,8 +564,10 @@ the same refusal a rule would give. Ceilings stack: two of them allow only what 
 Every value carries where its content came from, and the policy layer sees the sources of each
 call's arguments and of the choice to make it. Some of those sources are text from outside that
 may carry instructions: what `fetch` brought, always, and what the calls a host names with
-`Os.untrusting [ "github"; "sentry" ]` (or `Handler.booted ~untrusted`) answered, a name covering
-its module's calls. A changing call (`Irreversible` or `Egress`) steered by such text always goes
+`Os.untrusting [ "github"; "sentry" ]` answered, a name covering its module's calls, and every
+file read or searched under a served root (an app, an ssh machine), whatever the server is.
+`Os.untrusted os` lists both for `Handler.booted ~untrusted`: `Answers "github"` and
+`Root "work"`. A changing call (`Irreversible` or `Egress`) steered by such text always goes
 to the person, even an `Egress` that carries nothing of the project, and the question is
 `Device.Steered { question; by }` instead of `Plain`: a host must not settle it with a remembered
 answer or an allow-list. A child OS must distrust everything its parent does. The sources are

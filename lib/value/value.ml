@@ -7,7 +7,7 @@ type global = { module_name : string; name : string }
 (** Where some of a value's content came from, other than the program's own text. *)
 type source =
   | File of string  (** A file of the project, read with [read]. *)
-  | Search  (** Lines of the project that [grep] found. *)
+  | Search of string  (** Lines that [grep] found under this glob. *)
   | Command  (** What a shell command printed. *)
   | Child  (** The changes a spawned process made. *)
   | Driver of string  (** What a driver call answered, such as [fetch.get]. *)
@@ -106,7 +106,7 @@ type class_ =
 let sources (tool : tool) =
   match tool with
   | Read path -> [ File path ]
-  | Grep _ -> [ Search ]
+  | Grep { glob; _ } -> [ Search glob ]
   | Shell _ -> [ Command ]
   | Leave | Merge _ -> [ Child ]
   | Call { name; _ } -> [ Driver name ]

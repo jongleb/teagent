@@ -637,7 +637,14 @@ let ceiled grants ~class_of inner =
                    state )));
   }
 
+type outside = Answers of string | Root of string
+
 let booted ?(untrusted = []) boot ~class_of ~rules ~person ~journal base =
+  let served written =
+    match Tools.place written with
+    | `Root name -> List.mem (Root name) untrusted
+    | `Project -> false
+  in
   let denied tool reason =
     let total = Atomic.fetch_and_add denials 1 + 1 in
     if Trace_core.enabled () then begin
@@ -661,7 +668,7 @@ let booted ?(untrusted = []) boot ~class_of ~rules ~person ~journal base =
                       (fun (source : Value.source) ->
                         match source with
                         | File path -> Some path
-                        | Search -> Some "lines grep found"
+                        | Search _ -> Some "lines grep found"
                         | Command -> Some "a shell command's output"
                         | Child -> Some "a child process's changes"
                         | Driver _ -> None)
@@ -672,10 +679,13 @@ let booted ?(untrusted = []) boot ~class_of ~rules ~person ~journal base =
                         match source with
                         | Driver name
                           when List.exists
-                                 (fun outside -> String.equal name outside || String.starts_with ~prefix:(outside ^ ".") name)
-                                 ("fetch" :: untrusted) ->
+                                 (function
+                                   | Answers outside -> String.equal name outside || String.starts_with ~prefix:(outside ^ ".") name
+                                   | Root _ -> false)
+                                 (Answers "fetch" :: untrusted) ->
                             Some name
-                        | File _ | Search | Command | Child | Driver _ -> None)
+                        | (File written | Search written) when served written -> Some written
+                        | File _ | Search _ | Command | Child | Driver _ -> None)
                       sources
                   in
                   let posed question : Device.question =

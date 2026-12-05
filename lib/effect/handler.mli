@@ -105,8 +105,13 @@ end
 
 val ceiled : Ceiling.grant list -> class_of:(Value.tool -> Value.class_) -> 'state t -> 'state t
 
+(** Where text from outside comes from, beside [fetch]: a call steered by it asks the person. *)
+type outside =
+  | Answers of string  (** What the calls of this driver answer, such as [jira]. *)
+  | Root of string  (** The files of this served root, read or searched, such as [work]. *)
+
 val booted :
-  ?untrusted:string list ->
+  ?untrusted:outside list ->
   Boot.t ->
   class_of:(Value.tool -> Value.class_) ->
   rules:(Value.tool -> Value.source list -> verdict) ->

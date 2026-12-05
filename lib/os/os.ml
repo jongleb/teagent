@@ -99,7 +99,7 @@ let decided os history (tool : Value.tool) sources =
   let source (source : Value.source) =
     match source with
     | File path -> made "File" [ V_string path ]
-    | Search -> made "Search" []
+    | Search _ -> made "Search" []
     | Command -> made "Command" []
     | Child -> made "Child" []
     | Driver name -> made "Driver" [ V_string name ]
@@ -486,7 +486,12 @@ let granting handles os =
 let withholding withheld os = { os with withheld = os.withheld @ withheld }
 let spaced bytes os = { os with allows = { os.allows with space = bytes } }
 let untrusting calls os = { os with untrusted = os.untrusted @ calls }
-let untrusted os = os.untrusted
+let untrusted os =
+  List.map (fun call -> Handler.Answers call) os.untrusted
+  @ List.filter_map
+      (fun (root : Tools.Root.t) ->
+        match root.backing with Served _ -> Some (Handler.Root root.name) | Directory _ -> None)
+      os.roots
 
 let keeping names os =
   narrowing

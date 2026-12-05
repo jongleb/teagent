@@ -2131,7 +2131,18 @@ let () =
           in
           let source =
             QCheck2.Gen.oneof_list
-              Value.[ Driver "github.pr"; Driver "githubx.pr"; Driver "fetch.get"; Driver "jira.get"; File "a.txt" ]
+              Value.
+                [
+                  Driver "github.pr";
+                  Driver "githubx.pr";
+                  Driver "fetch.get";
+                  Driver "jira.get";
+                  File "a.txt";
+                  File "/work/a.txt";
+                  Search "/work/**";
+                  File "/notes/a.txt";
+                  Search "**";
+                ]
           in
           property "a changing call steered by outside text always reaches the person as such" ~count:1000
             QCheck2.Gen.(
@@ -2141,7 +2152,7 @@ let () =
             (fun (tool, sources, verdict, consent) ->
               let asked = ref [] and performed = ref 0 in
               let handler =
-                Handler.booted ~untrusted:[ "github" ] Handler.Boot.standard ~class_of
+                Handler.booted ~untrusted:[ Answers "github"; Root "work" ] Handler.Boot.standard ~class_of
                   ~rules:(fun _ _ -> verdict)
                   ~person:(fun question ->
                     asked := question :: !asked;
@@ -2163,8 +2174,8 @@ let () =
                 List.sort_uniq compare
                   (List.filter_map
                      (function
-                       | Value.Driver ("github.pr" | "fetch.get" as name) -> Some name
-                       | Driver _ | File _ | Search | Command | Child -> None)
+                       | Value.Driver ("github.pr" | "fetch.get" as name) | File ("/work/a.txt" as name) | Search ("/work/**" as name) -> Some name
+                       | Driver _ | File _ | Search _ | Command | Child -> None)
                      sources)
               in
               let changing = match class_of tool with Irreversible _ | Egress _ -> true | _ -> false in
@@ -2932,9 +2943,10 @@ let () =
                 (fun os -> (finished (ran os (program "String" "readIn buildBox \"a.txt\"")), finished (ran os (program "String" "read \"/build-box/a.txt\""))))
                 (Os.granting [ ("buildBox", handle (Under path) [ Read ]) ] os),
               Os.granting [ ("build-box", handle (Under path) [ Read ]) ] os,
-              Tools.served ~name:"-box" answer )
+              Tools.served ~name:"-box" answer,
+              Os.untrusted (Os.untrusting [ "jira" ] os) )
           with
-          | "/build-box", Ok (Some (Ok (V_string "box")), Some (Error _)), Error _, Error _ -> ()
+          | "/build-box", Ok (Some (Ok (V_string "box")), Some (Error _)), Error _, Error _, [ Answers "jira"; Root "build-box" ] -> ()
           | _ -> failwith "build-box: the path, the handle or the ambient refusal is wrong" );
       ( "a remote mount searches once, commits by version without reading back, and says when it is offline",
         fun () ->

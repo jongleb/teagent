@@ -707,7 +707,7 @@ let () =
                       (List.map
                          (function
                            | Value.File path -> path
-                           | Search -> "search"
+                           | Search _ -> "search"
                            | Command -> "command"
                            | Child -> "child"
                            | Driver name -> name)

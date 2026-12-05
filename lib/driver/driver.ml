@@ -147,8 +147,8 @@ let solve ?(fuel = Run.unmetered) ?author world ~on task =
                     match tool with
                     | Open _ | Send { through = { channel = Made _; _ }; _ } | Receive { channel = Made _; _ } ->
                         inner.perform tool sources overlay
-                    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Enter _ | Leave | Merge _ | Duplicate _
-                    | Send _ | Receive _ ->
+                    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Run _ | Call _ | Enter _ | Leave | Merge _
+                    | Duplicate _ | Send _ | Receive _ ->
                         Lwt.return (Handler.Performed (result, Handler.Overlay.after overlay tool staged)))
                 | Some (recorded, `Deferred) when recorded = tool -> Lwt.return Handler.Blocked
                 | Some (recorded, `Exhausted) when recorded = tool -> Lwt.return Handler.Exhausted

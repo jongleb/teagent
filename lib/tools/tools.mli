@@ -105,6 +105,7 @@ val search : pattern:string -> glob:string -> path:string -> string -> found lis
 val shell : t -> string -> ran Lwt.t
 
 val contained : t -> change list -> string -> (ran * change list * note list) Lwt.t
+val remote : t -> Path.t -> string -> change list -> (ran * change list, [> `Tools of error ]) result Lwt.t
 val noted : note list -> string list
 
 val commit : t -> change list -> (unit, [> `Tools of error ]) result Lwt.t

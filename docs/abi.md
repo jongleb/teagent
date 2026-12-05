@@ -56,7 +56,7 @@ its rights, so a call that needs a right the handle lacks does not compile:
 ```elm
 type Handle object rights   -- built only by teagent
 type Fs                     -- the files of the project, of one directory in it, or of a root
-type Shell                  -- the session's shell
+type Shell                  -- the session's shell, or a machine that serves a root
 type Server                 -- a server the host implements, such as the model
 type Read                   -- rights; no program can make one
 type Write
@@ -84,6 +84,14 @@ channel : Task IoErr ( Handle (End p) { receive : Receive, send : Send }, Handle
 send : Handle (End p) { r | send : Send } -> p -> Task IoErr ()
 receive : Handle (End p) { r | receive : Receive } -> Task IoErr p
 ```
+
+`shellIn` on a handle that reaches a machine (`box : Handle Shell { exec : Exec }`, granted as
+`Machine /box` on a root a server mounts) is the call `{"run": {"root": "/box", "command": ...}}`,
+class `Contained` (`Egress` when the OS grants hosts): the server runs the command with `sh` in a
+copy of the root's files with the program's staged changes written over them and its hidden
+mounts taken out, reaching only the OS's hosts, and the files the command changed come back as
+staged changes for the person to review. A machine that cannot be reached is `Conflict` saying
+so. Only a handle makes this call; a log of an earlier ABI has none.
 
 `duplicate (\r -> { read = r.read }) layer` makes a copy of `layer` with only `read`. It is a
 call: the runtime numbers the copy next in the process's table, with the rights that the original
@@ -272,6 +280,7 @@ keys in this order:
  "handles": [{"name": "layer", "fs": "layers/x", "rights": ["read", "write"]},
              {"name": "project", "fs": ".", "rights": ["read"]},
              {"name": "sh", "shell": null, "rights": ["exec"]},
+             {"name": "box", "machine": "/box", "rights": ["exec"]},
              {"name": "widget", "fs": "/widgets", "rights": ["read", "write"]},
              {"name": "model", "server": "model", "rights": ["call"]},
              {"name": "steer", "end": {"hosted": "steer", "protocol": "String", "side": "second"},

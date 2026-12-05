@@ -185,7 +185,7 @@ let driven job (world : Driver.world) ?author ~skipped ~on ~cancelled task =
                 | _ -> Lwt.return_unit
               in
               (match tool with
-              | Shell _ -> Job.charge job Shells 1
+              | Shell _ | Run _ -> Job.charge job Shells 1
               | Read _ | Write _ | Edit _ | Grep _ | Call _ | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _
               | Receive _ ->
                   ());

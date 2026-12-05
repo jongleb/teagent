@@ -13,6 +13,9 @@ type caller = Unnamed | Named of string
 (** A file's new text, or [None] to remove it. *)
 type written = { path : string; text : string option }
 
+(** A file a command changed in its copy: what it held before, and after; [None] for no file. *)
+type changed = { path : string; before : string option; after : string option }
+
 (** What is asked of a server, by a path under its scheme, [""] for its root. *)
 type request =
   | List of string  (** The entries of a folder. *)
@@ -23,6 +26,14 @@ type request =
       (** The lines that match [pattern] in the files [glob] names, both as teagent's [grep] takes them. *)
   | Stat of string  (** A file's version, to tell whether it changed. *)
   | Commit of written list  (** Writes and removals to apply all together, or none of them. *)
+  | Run of {
+      command : string;
+      folder : string;  (** Where the command starts. *)
+      staged : written list;  (** Written over the copy first, as the program sees the files. *)
+      hidden : string list;  (** Taken out of the copy. *)
+      hosts : string list;  (** The only hosts it may reach; none, no network. *)
+      seconds : int;  (** How long it may run. *)
+    }  (** A command to run with [sh] in a copy of the root's files, which the server then drops. *)
 
 (** What a server answers. *)
 type response =
@@ -31,6 +42,8 @@ type response =
       (** A file's text, and the version [Stat] would give for it, if the server keeps one. *)
   | Done  (** The write or the removal is done. *)
   | Found of found list
+  | Ran of { out : string; code : int; changed : changed list }
+      (** What a command printed, its exit code, and the files it changed in its copy. *)
   | Cut of { found : found list; why : string }  (** The lines a search found before it stopped early, and why it stopped. *)
   | Stated of string  (** The file's version now. *)
   | Missing of string  (** Nothing is at this path. *)

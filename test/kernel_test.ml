@@ -2888,6 +2888,77 @@ let () =
           with
           | Ok _, Error _, Error twice, Error _ when holds "two roots are called scratch" twice -> ()
           | _ -> failwith "a root built once did not mount in two OSes as the same root" );
+      ( "a machine runs a command in a copy of its files, and what it writes comes back for review",
+        fun () ->
+          let files = Hashtbl.create 4 and online = ref true and asked = ref [] in
+          List.iter (fun (path, text) -> Hashtbl.replace files path text) [ ("src/a.ml", "let a = 1\n"); ("secret/key", "K\n") ];
+          let answer ~caller:_ (request : Scheme.request) =
+            Lwt.return
+              (match (!online, request) with
+              | false, _ -> Scheme.Unavailable "the ssh link dropped"
+              | true, Run { command; folder; staged; hidden; hosts; _ } ->
+                  asked := (command, folder, staged, hidden, hosts) :: !asked;
+                  let built =
+                    Option.value ~default:(Option.value ~default:"" (Hashtbl.find_opt files "src/a.ml"))
+                      (List.find_map
+                         (fun ({ path; text } : Scheme.written) -> match path with "src/a.ml" -> text | _ -> None)
+                         staged)
+                  in
+                  Ran { out = "ok\n"; code = 0; changed = [ { path = "out.txt"; before = None; after = Some built } ] }
+              | true, Read path ->
+                  Option.fold ~none:(Scheme.Missing path) ~some:(fun text -> Scheme.Contents { text; version = None }) (Hashtbl.find_opt files path)
+              | true, Commit written ->
+                  List.iter
+                    (fun ({ path; text } : Scheme.written) -> Option.fold ~none:(Hashtbl.remove files path) ~some:(Hashtbl.replace files path) text)
+                    written;
+                  Done
+              | true, (List _ | Write _ | Remove _ | Search _ | Stat _) -> Unsupported)
+          in
+          let os, box = Result.get_ok (Os.serving "box" answer (Os.granted (fresh ()) ~net:[])) in
+          let os = Os.mounting [ (Result.get_ok (Tools.Path.of_rooted "/box/secret"), Tools.Hidden) ] os in
+          let os =
+            Result.get_ok
+              (Os.granting [ ("box", handle (Machine box) [ Exec ]); ("boxFiles", handle (Under box) [ Read; Write ]) ] os)
+          in
+          let built =
+            ran os
+              (program "String"
+                 "writeIn boxFiles \"src/a.ml\" \"let a = 2\\n\"\n        |> andThen (\\_ -> shellIn box \"make\")\n        |> map .out")
+          in
+          let staged =
+            match built with
+            | Ok (Ok (Run.Finished (Ok (V_string "ok\n")), overlay)) ->
+                List.map (fun (change : Tools.change) -> ((change.path :> string), change.after)) (Handler.Overlay.changes overlay)
+            | _ -> []
+          in
+          let before = Hashtbl.find_opt files "out.txt" in
+          let committed =
+            match built with
+            | Ok (Ok (_, overlay)) -> Lwt_main.run (Tools.commit (Os.workspace os) (Handler.Overlay.changes overlay))
+            | _ -> Error (`Tools (Tools.Conflict "the program did not run"))
+          in
+          online := false;
+          let offline =
+            match ran os (program "String" "shellIn box \"make\" |> map .out") with
+            | Ok (Ok (Run.Finished (Error (`Failed (V_constr { constructor = { name = "Conflict"; _ }; arguments = [ V_string text ] }))), _)) -> text
+            | _ -> "no refusal"
+          in
+          match
+            ( staged,
+              List.rev !asked,
+              (before, committed, Hashtbl.find_opt files "out.txt", Hashtbl.find_opt files "src/a.ml"),
+              Os.class_of os (Run { root = "/box"; command = "make" }) )
+          with
+          | ( [ ("/box/out.txt", Some "let a = 2\n"); ("/box/src/a.ml", Some "let a = 2\n") ],
+              [ ("make", "", [ { path = "src/a.ml"; text = Some "let a = 2\n" } ], [ "secret" ], []) ],
+              (None, Ok (), Some "let a = 2\n", Some "let a = 2\n"),
+              Value.Contained )
+            when holds "offline" offline && holds "try again later" offline ->
+              ()
+          | staged, asked, _, _ ->
+              failwith
+                (Printf.sprintf "machine: staged [%s], %d runs asked, offline %S"
+                   (String.concat ", " (List.map fst staged)) (List.length asked) offline) );
       ( "a server's tasks run under its ceiling and journal, and their result answers the request that waits",
         fun () ->
           let source =
@@ -2997,7 +3068,7 @@ let () =
                        (fun (path, text) ->
                          List.map (fun (hit : Tools.found) -> { Scheme.path; line = hit.line; text = hit.text }) (Tools.search ~pattern ~glob ~path text))
                        seen)
-              | List _ | Read _ | Write _ | Remove _ | Stat _ | Commit _ -> Unsupported)
+              | List _ | Read _ | Write _ | Remove _ | Stat _ | Commit _ | Run _ -> Unsupported)
           in
           let root = Result.get_ok (Tools.served ~name:"ui" answer) in
           let found caller =
@@ -3017,7 +3088,7 @@ let () =
         fun () ->
           let answer ~caller:_ = function
             | Scheme.Read "a.txt" -> Lwt.return (Scheme.Contents { text = "box"; version = None })
-            | request -> Lwt.return (Scheme.Missing (match request with Read path | List path | Remove path | Stat path -> path | Write { path; _ } -> path | Search { glob; _ } -> glob | Commit _ -> ""))
+            | request -> Lwt.return (Scheme.Missing (match request with Read path | List path | Remove path | Stat path -> path | Write { path; _ } -> path | Search { glob; _ } -> glob | Commit _ | Run _ -> ""))
           in
           let os, path = Result.get_ok (Os.serving "build-box" answer (Os.granted (fresh ()) ~net:[])) in
           let finished = function
@@ -3052,7 +3123,7 @@ let () =
             most := max !most !flying;
             let* () = Lwt.pause () in
             decr flying;
-            asked := (match request with List _ -> "list" | Read _ -> "read" | Write _ -> "write" | Remove _ -> "remove" | Search _ -> "search" | Stat _ -> "stat" | Commit _ -> "commit") :: !asked;
+            asked := (match request with List _ -> "list" | Read _ -> "read" | Write _ -> "write" | Remove _ -> "remove" | Search _ -> "search" | Stat _ -> "stat" | Commit _ -> "commit" | Run _ -> "run") :: !asked;
             Lwt.return
               (match (!online, request) with
               | true, Commit written -> (
@@ -3086,7 +3157,7 @@ let () =
                   Hashtbl.remove files path;
                   Hashtbl.remove versions path;
                   Done
-              | true, List _ -> Unsupported)
+              | true, (List _ | Run _) -> Unsupported)
           in
           let os, work = Result.get_ok (Os.serving "work" answer (Os.granted (fresh ()) ~net:[])) in
           let os = Os.mounting [ (Result.get_ok (Tools.Path.of_rooted "/work/secret"), Tools.Hidden) ] os in
@@ -3158,7 +3229,7 @@ let () =
                        (List.init 20 (fun index -> { Scheme.name = Printf.sprintf "f%d.txt" index; kind = File; size = 1 })))
               | Read _ -> answer ~caller request
               | Search _ -> Lwt.return Scheme.Unsupported
-              | List _ | Write _ | Remove _ | Stat _ | Commit _ -> Lwt.return (Scheme.Missing "")
+              | List _ | Write _ | Remove _ | Stat _ | Commit _ | Run _ -> Lwt.return (Scheme.Missing "")
             in
             let os, _ = Result.get_ok (Os.serving "plain" plain (Os.granted (fresh ()) ~net:[])) in
             most := 0;

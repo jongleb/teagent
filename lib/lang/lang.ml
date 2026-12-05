@@ -307,7 +307,7 @@ module Calls = struct
             Printf.sprintf "%s : Handle %s %s\n%s =\n    Handle %d %s\n" name
               (match handle.reaches with
               | Project | Under _ -> "Fs"
-              | Shell -> "Shell"
+              | Shell | Machine _ -> "Shell"
               | Server _ -> "Server"
               | End { channel = Hosted { protocol; _ }; _ } -> "(End (" ^ protocol ^ "))"
               | End { channel = Made _; _ } -> "(End Never)")

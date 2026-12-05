@@ -304,7 +304,7 @@ let asked workspace path (server : Root.served) request =
       | Scheme.Refused why -> Error (`Tools (Denied ((path :> string) ^ ": " ^ why)))
       | Missing _ -> Error (`Tools (Not_found (path :> string)))
       | Unavailable why -> Error (`Tools (Unavailable ((path :> string) ^ ": the mount is offline: " ^ why)))
-      | (Listing _ | Contents _ | Done | Found _ | Cut _ | Stated _ | Unsupported) as answered -> Ok answered)
+      | (Listing _ | Contents _ | Done | Found _ | Cut _ | Ran _ | Stated _ | Unsupported) as answered -> Ok answered)
     (Lwt.catch
        (fun () -> server.answer ~caller:workspace.caller request)
        (function
@@ -329,7 +329,7 @@ let read workspace (path : Path.t) =
                 ~some:(fun version -> Hashtbl.replace server.versions inside (Digest.string text, version))
                 version;
               Ok text
-          | Ok (Listing _ | Done | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
+          | Ok (Listing _ | Done | Found _ | Cut _ | Ran _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
               unexpected path
           | Error _ as failed -> failed)
         (asked workspace path server (Read inside))
@@ -372,7 +372,7 @@ let write workspace (path : Path.t) content =
           | Ok Scheme.Done ->
               Hashtbl.remove server.versions inside;
               Ok ()
-          | Ok (Listing _ | Contents _ | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
+          | Ok (Listing _ | Contents _ | Found _ | Cut _ | Ran _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
               unexpected path
           | Error _ as failed -> failed)
         (asked workspace path server (Write { path = inside; text = content }))
@@ -412,7 +412,7 @@ let placed workspace change =
               | Ok Scheme.Done | Error (`Tools (Not_found _)) ->
                   Hashtbl.remove server.versions inside;
                   Ok ()
-              | Ok (Listing _ | Contents _ | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
+              | Ok (Listing _ | Contents _ | Found _ | Cut _ | Ran _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _) ->
                   unexpected change.path
               | Error _ as failed -> failed)
             (asked workspace change.path server (Remove inside))
@@ -663,14 +663,59 @@ let grep workspace ~pattern ~glob =
                       (fun paths collected -> Result.bind collected (fun collected -> Result.map (fun paths -> paths @ collected) paths))
                       nested (Ok [])
                 | Error (`Tools (Unavailable _)) as offline -> Lwt.return offline
-                | Ok (Contents _ | Done | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _)
+                | Ok (Contents _ | Done | Found _ | Cut _ | Ran _ | Stated _ | Missing _ | Refused _ | Unsupported | Unavailable _)
                 | Error _ ->
                     Lwt.return (Ok [])
               in
               whole (Lwt.bind (listed "") (function Error _ as offline -> Lwt.return offline | Ok paths -> scanned paths))
           | Error (`Tools (Unavailable _)) as offline -> Lwt.return offline
-          | Ok (Listing _ | Contents _ | Done | Stated _ | Missing _ | Refused _ | Unavailable _) | Error _ ->
+          | Ok (Listing _ | Contents _ | Done | Ran _ | Stated _ | Missing _ | Refused _ | Unavailable _) | Error _ ->
               Lwt.return (Ok ([], []))))
+
+let remote workspace (root : Path.t) command staged =
+  match (serving workspace `Reading root, place root) with
+  | None, _ | _, `Project -> Lwt.return (Error (`Tools (Denied ((root :> string) ^ " is not a root a machine serves"))))
+  | Some (Error _ as denied), _ -> Lwt.return denied
+  | Some (Ok (server, folder)), `Root name -> (
+      let prefix = "/" ^ name ^ "/" in
+      let under (path : string) =
+        match String.starts_with ~prefix path with
+        | true -> Some (String.sub path (String.length prefix) (String.length path - String.length prefix))
+        | false -> None
+      in
+      let* answered =
+        asked workspace root server
+          (Run
+             {
+               command;
+               folder;
+               staged =
+                 List.filter_map
+                   (fun (change : change) ->
+                     Option.map (fun path -> { Scheme.path; text = change.after }) (under (change.path :> string)))
+                   staged;
+               hidden =
+                 List.filter_map
+                   (fun ((path : Path.t), mount) -> match mount with Hidden -> under (path :> string) | Readonly | Scratch -> None)
+                   workspace.limits.mounts;
+               hosts = workspace.limits.net;
+               seconds = workspace.limits.seconds;
+             })
+      in
+      match answered with
+      | Ok (Ran { out; code; changed }) ->
+          Lwt.return
+            (Ok
+               ( { out; code },
+                 List.filter_map
+                   (fun ({ path; before; after } : Scheme.changed) ->
+                     Result.to_option
+                       (Result.map (fun path -> { path; before; after }) (Path.of_rooted (prefix ^ path))))
+                   changed ))
+      | Ok Unsupported -> Lwt.return (Error (`Tools (Denied ((root :> string) ^ ": this machine does not run commands"))))
+      | Ok (Listing _ | Contents _ | Done | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unavailable _) ->
+          Lwt.return (unexpected root)
+      | Error _ as failed -> Lwt.return failed)
 
 let ran_in ~cwd ?env program arguments =
   Lwt.catch
@@ -1455,7 +1500,7 @@ let commit workspace changes =
             | _, Ok Unsupported -> reread ()
             | _, Error (`Tools (Unavailable why)) -> Lwt.return (`Offline why)
             | _, Error (`Tools (Denied _) as denied) -> Lwt.return (`Denied denied)
-            | _, (Ok (Listing _ | Contents _ | Done | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unavailable _) | Error _)
+            | _, (Ok (Listing _ | Contents _ | Done | Found _ | Cut _ | Ran _ | Stated _ | Missing _ | Refused _ | Unavailable _) | Error _)
               ->
                 Lwt.return (`Moved (change.path :> string))))
     | None ->
@@ -1505,7 +1550,7 @@ let commit workspace changes =
             | Error (`Tools (Unavailable why)) ->
                 Lwt.return (Error (`Tools (Unavailable (why ^ "; nothing was written there, try again later"))))
             | Error _ as failed -> Lwt.return failed
-            | Ok (Listing _ | Contents _ | Found _ | Cut _ | Stated _ | Missing _ | Refused _ | Unavailable _) ->
+            | Ok (Listing _ | Contents _ | Found _ | Cut _ | Ran _ | Stated _ | Missing _ | Refused _ | Unavailable _) ->
                 Lwt.return (unexpected first))
           servers
       in

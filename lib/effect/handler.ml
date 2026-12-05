@@ -68,7 +68,7 @@ module Overlay = struct
         }
     | Leave -> (
         match overlay.parents with [] -> overlay | parent :: parents -> { overlay with frame = parent; parents })
-    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ ->
+    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Run _ | Call _ | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ ->
         added overlay changes
 
   type hunk = { old_start : int; new_start : int; lines : line list }
@@ -204,7 +204,7 @@ let ran ({ out; code } : Tools.ran) =
 let class_of devices : Value.tool -> Value.class_ = function
   | Read _ | Grep _ | Open _ | Duplicate _ | Send _ | Receive _ -> Pure
   | Write _ | Edit _ | Enter _ | Leave | Merge _ -> Staged
-  | Shell _ -> Contained
+  | Shell _ | Run _ -> Contained
   | Call { name; argument } -> Device.class_of devices ~name argument
 
 let answering answer =
@@ -214,7 +214,7 @@ let answering answer =
         match tool with
         | Call { name; argument } -> Lwt.map (fun result -> Performed (result, ())) (answer ~name argument)
         | Open _ | Duplicate _ -> Lwt.return (Performed (Ok Value.V_unit, ()))
-        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Send _ | Receive _ ->
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Run _ | Enter _ | Leave | Merge _ | Send _ | Receive _ ->
             Lwt.return Blocked);
   }
 
@@ -255,7 +255,7 @@ let supervised ~name restart start inner =
                           | Up_to most when restarted < most -> started (restarted + 1)
                           | Up_to _ | Never -> Down reason);
                         failed ("the " ^ name ^ " server failed: " ^ reason)))
-        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Enter _ | Leave | Merge _ | Open _ | Duplicate _
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Run _ | Call _ | Enter _ | Leave | Merge _ | Open _ | Duplicate _
         | Send _ | Receive _ ->
             inner.perform tool sources state);
   }
@@ -272,7 +272,7 @@ let channelled channels inner =
             Kernel.Channels.sent channels through message;
             Lwt.return (Performed (Ok Value.V_unit, state))
         | Receive at -> Lwt.map (fun message -> Performed (Ok message, state)) (Kernel.Channels.received channels at)
-        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _ | Enter _ | Leave | Merge _ | Duplicate _ ->
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Run _ | Call _ | Enter _ | Leave | Merge _ | Duplicate _ ->
             inner.perform tool sources state);
   }
 
@@ -307,6 +307,7 @@ let run workspace =
     | Grep { pattern; glob } ->
         performed (Lwt.map (fun found -> seen (Result.map (fun (found, _) -> matches found) found)) (Tools.grep workspace ~pattern ~glob))
     | Shell command -> performed (Lwt.map (fun done_ -> Ok (ran done_)) (Tools.shell workspace command))
+    | Run _ -> performed (Lwt.return (seen (Error (`Tools (Tools.Denied "a machine runs commands only where changes are staged for review")))))
     | Call { name; argument } -> performed (Device.perform workspace ~name argument)
     | Open _ | Duplicate _ -> performed (Lwt.return (Ok Value.V_unit))
     | Send _ | Receive _ -> performed (Lwt.return (Error unserved))
@@ -322,7 +323,7 @@ let judging turn inner =
             Lwt.map
               (fun result -> Performed (result, state))
               (Device.judged turn argument)
-        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Call _ | Open _ | Duplicate _
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Run _ | Enter _ | Leave | Merge _ | Call _ | Open _ | Duplicate _
         | Send _ | Receive _ ->
             inner.perform tool sources state);
   }
@@ -334,7 +335,7 @@ let asking person inner =
         match tool with
         | Call { name = "person.ask"; argument } ->
             Lwt.map (fun result -> Performed (result, state)) (Device.asked person argument)
-        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Call _ | Open _ | Duplicate _
+        | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Run _ | Enter _ | Leave | Merge _ | Call _ | Open _ | Duplicate _
         | Send _ | Receive _ ->
             inner.perform tool sources state);
   }
@@ -384,6 +385,16 @@ let staged workspace shell =
   in
   let perform (tool : Value.tool) _ (overlay : Overlay.t) =
     let kept result = Performed (seen result, overlay) in
+    let harvested overlay written =
+      List.fold_left
+        (fun overlay (change : Tools.change) ->
+          stored overlay change.path
+            (Option.fold ~none:change.before
+               ~some:(fun (earlier : Tools.change) -> earlier.before)
+               (Overlay.found overlay (change.path :> string)))
+            change.after)
+        overlay written
+    in
     match tool with
     | Open _ | Duplicate _ -> Lwt.return (Performed (Ok Value.V_unit, overlay))
     | Send _ | Receive _ -> Lwt.return (Performed (Error unserved, overlay))
@@ -531,18 +542,17 @@ let staged workspace shell =
         | Contained, _, _ ->
             Lwt.map
               (fun (done_, written, notes) ->
-                Performed
-                  ( Ok (ran done_),
-                    List.fold_left
-                      (fun overlay (change : Tools.change) ->
-                        stored overlay change.path
-                          (Option.fold ~none:change.before
-                             ~some:(fun (earlier : Tools.change) -> earlier.before)
-                             (Overlay.found overlay (change.path :> string)))
-                          change.after)
-                      { overlay with notes = List.rev_append notes overlay.notes }
-                      written ))
+                Performed (Ok (ran done_), harvested { overlay with notes = List.rev_append notes overlay.notes } written))
               (Tools.contained (within overlay) (unhidden overlay) command))
+    | Run { root; command } -> (
+        match Tools.Path.of_rooted root with
+        | Error _ as denied -> Lwt.return (kept denied)
+        | Ok root ->
+            Lwt.map
+              (function
+                | Ok (done_, written) -> Performed (Ok (ran done_), harvested overlay written)
+                | Error _ as failed -> kept failed)
+              (Tools.remote (within overlay) root command (unhidden overlay)))
   in
   { perform }
 
@@ -593,7 +603,7 @@ let refusal (tool : Value.tool) reason : (Value.t, Value.t) result option =
         (Error
            (V_constr { constructor = { module_name = "Agent"; name = "Denied" }; arguments = [ V_string reason ] }))
   | Grep _ -> Some (Ok (V_list []))
-  | Shell _ -> Some (Ok (V_record [ ("code", V_number 126.); ("out", V_string reason) ]))
+  | Shell _ | Run _ -> Some (Ok (V_record [ ("code", V_number 126.); ("out", V_string reason) ]))
   | Call { name; _ } -> Some (Error (Device.refused ~name reason))
   | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ -> None
 
@@ -617,7 +627,7 @@ let ceiled grants ~class_of inner =
         | Module { name = prefix; access = Acts }, Call { name; _ }, _
         | Module { name = prefix; access = Reads }, Call { name; _ }, Value.Pure ->
             String.starts_with ~prefix:(prefix ^ ".") name
-        | Files _, (Read _ | Grep _), _ | Files Acts, (Write _ | Edit _), _ | Commands, Shell _, _ -> true
+        | Files _, (Read _ | Grep _), _ | Files Acts, (Write _ | Edit _), _ | Commands, (Shell _ | Run _), _ -> true
         | Hosts hosts, Call { name = "fetch.get"; argument = V_string url }, _
         | Hosts hosts, Call { name = "fetch.post"; argument = V_record [ ("body", _); ("url", V_string url) ] }, _ ->
             Result.is_ok (Tools.aimed ~hosts url)
@@ -828,7 +838,7 @@ let interpret process handler program state (task : Value.task) =
       match
         Interp.fits program ~what:"a call's argument"
           (match (tool : Value.tool) with
-          | Read text | Shell text -> V_string text
+          | Read text | Shell text | Run { command = text; _ } -> V_string text
           | Write { path; content } -> V_tuple [ V_string path; V_string content ]
           | Edit { path; old; new_ } -> V_tuple [ V_string path; V_string old; V_string new_ ]
           | Grep { pattern; glob } -> V_tuple [ V_string pattern; V_string glob ]
@@ -871,7 +881,7 @@ let interpret process handler program state (task : Value.task) =
                 [ Kernel.Process.ambient process path ]
             | Merge patches -> List.map (fun (patch : Value.patch) -> Kernel.Process.merged process patch.file) patches
             | Open _ | Duplicate _ | Send _ | Receive _ -> [ Error "a channel or a copy is made only by the kernel" ]
-            | Shell _ | Call _ | Enter _ | Leave -> [])
+            | Shell _ | Run _ | Call _ | Enter _ | Leave -> [])
         with
         | None ->
             let+ outcome, state = called tool Fun.id in
@@ -886,6 +896,8 @@ let interpret process handler program state (task : Value.task) =
         let placed (reached : Kernel.Object.t) (tool : Value.tool) =
           match (reached, tool) with
           | Project, (Read _ | Write _ | Edit _ | Grep _) | Shell, Shell _ -> Ok (tool, Fun.id)
+          | Machine root, Shell command -> Ok (Value.Run { root = (root :> string); command }, Fun.id)
+          | Machine _, (Read _ | Write _ | Edit _ | Grep _) -> Error "this handle runs commands on a machine, not files"
           | Server server, Call { name; _ } when String.starts_with ~prefix:(server ^ ".") name -> Ok (tool, Fun.id)
           | Under directory, Read path -> Ok (Value.Read (inside directory path), Fun.id)
           | Under directory, Write { path; content } ->
@@ -916,9 +928,10 @@ let interpret process handler program state (task : Value.task) =
                   | other -> other )
           | (Project | Under _), Shell _ -> Error "this handle reaches files, not commands"
           | Shell, (Read _ | Write _ | Edit _ | Grep _) -> Error "this handle runs commands, not files"
-          | Server server, (Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _) ->
+          | Server server, (Read _ | Write _ | Edit _ | Grep _ | Shell _ | Run _ | Call _) ->
               Error ("this handle makes only the calls of the " ^ server ^ " server")
-          | (Project | Under _ | Shell), Call _ -> Error "this handle reaches no server"
+          | (Project | Under _ | Shell | Machine _), Call _ -> Error "this handle reaches no server"
+          | _, Run _ -> Error "this call does not go through a handle"
           | End _, (Read _ | Write _ | Edit _ | Grep _ | Shell _ | Call _) ->
               Error "this handle is a channel end: it only sends and receives"
           | _, (Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _) ->
@@ -932,7 +945,7 @@ let interpret process handler program state (task : Value.task) =
         let channel placing =
           function
           | Kernel.Object.End at -> placing at
-          | Project | Under _ | Shell | Server _ -> Error "this handle is not a channel end"
+          | Project | Under _ | Shell | Machine _ | Server _ -> Error "this handle is not a channel end"
         in
         match asked with
         | Acting tool ->
@@ -942,7 +955,7 @@ let interpret process handler program state (task : Value.task) =
               (match tool with
               | Read _ | Grep _ -> Ok Kernel.Right.Read
               | Write _ | Edit _ -> Ok Write
-              | Shell _ -> Ok Exec
+              | Shell _ | Run _ -> Ok Exec
               | Call _ -> Ok Call
               | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ ->
                   Error "this call does not go through a handle")

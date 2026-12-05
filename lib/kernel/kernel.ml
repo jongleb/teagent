@@ -20,7 +20,7 @@ module End = struct
 end
 
 module Object = struct
-  type t = Project | Under of Tools.Path.t | Shell | Server of string | End of End.t
+  type t = Project | Under of Tools.Path.t | Shell | Machine of Tools.Path.t | Server of string | End of End.t
 
   let holds (directory : Tools.Path.t) path =
     String.equal (directory :> string) path || String.starts_with ~prefix:((directory :> string) ^ "/") path
@@ -37,9 +37,9 @@ module Handle = struct
           (List.filter
              (fun (right : Right.t) ->
                match (reaches, right) with
-               | (Project | Under _), (Read | Write) | Shell, Exec | Server _, Call | End _, (Send | Receive) -> true
+               | (Project | Under _), (Read | Write) | (Shell | Machine _), Exec | Server _, Call | End _, (Send | Receive) -> true
                | (Project | Under _), (Exec | Call | Send | Receive)
-               | Shell, (Read | Write | Call | Send | Receive)
+               | (Shell | Machine _), (Read | Write | Call | Send | Receive)
                | Server _, (Read | Write | Exec | Send | Receive)
                | End _, (Read | Write | Exec | Call) ->
                    false)
@@ -55,6 +55,8 @@ module Handle = struct
       | Under outer, Under inner when Object.holds outer (inner :> string) -> `Inside
       | Server outer, Server inner when String.equal outer inner -> `Inside
       | End outer, End inner when outer = inner -> `Inside
+      | Machine outer, Machine inner when outer = inner -> `Inside
+      | Machine _, _ | _, Machine _
       | Under _, (Project | Under _)
       | Server _, Server _
       | End _, End _
@@ -107,7 +109,7 @@ module Process = struct
                | Holding (_, (handle : Handle.t)) -> (
                    match handle.reaches with
                    | Under directory -> List.mem Right.Write handle.rights && Object.holds directory path
-                   | Project | Shell | Server _ | End _ -> false)
+                   | Project | Shell | Machine _ | Server _ | End _ -> false)
                | Ended _ -> false)
              process.held))
       (ambient process path)

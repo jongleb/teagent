@@ -252,7 +252,7 @@ module Server = struct
       | Read path -> Some (made "Read" [ V_string path ])
       | Write { path; text } -> Some (made "Write" [ V_string path; V_string text ])
       | Remove path -> Some (made "Remove" [ V_string path ])
-      | Search _ | Stat _ | Commit _ -> None
+      | Search _ | Stat _ | Commit _ | Run _ -> None
     in
     match asked with
     | None -> Ok (Answer Scheme.Unsupported, server, [])

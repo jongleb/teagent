@@ -91,7 +91,7 @@ let decided os history (tool : Value.tool) sources =
     | Write { path; _ } -> texts "Write" [ path ]
     | Edit { path; _ } -> texts "Edit" [ path ]
     | Grep { pattern; _ } -> texts "Grep" [ pattern ]
-    | Shell command -> texts "Shell" [ command ]
+    | Shell command | Run { command; _ } -> texts "Shell" [ command ]
     | Call { name; argument } ->
         texts "Call" [ name; (match argument with V_string text -> text | other -> Value.to_elm other) ]
     | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _ | Receive _ -> None
@@ -411,7 +411,7 @@ let table os =
            | Server "model" -> Some (Device.Model, Device.Held_model)
            | Server "person" -> Some (Device.Person, Device.Held_person)
            | Server "fetch" -> Some (Device.Fetch, Device.Held_fetch)
-           | Project | Under _ | Shell | Server _ | End _ -> None))
+           | Project | Under _ | Shell | Machine _ | Server _ | End _ -> None))
        os.allows.handles
   |> Lang.Calls.plugging
        (match os.allows.apis with
@@ -443,6 +443,12 @@ let ambient os =
         | Read | Grep | Write | Edit | Bash | Run -> None)
       os.allows.offers
   @ List.map (fun root -> Kernel.Handle.granted (Under (Tools.Root.path root)) [ Read; Write ]) os.roots
+  @ List.filter_map
+      (fun (root : Tools.Root.t) ->
+        match root.backing with
+        | Served _ -> Some (Kernel.Handle.granted (Machine (Tools.Root.path root)) rights)
+        | Directory _ -> None)
+      os.roots
 
 let granting handles os =
   let checked =
@@ -466,7 +472,7 @@ let granting handles os =
                      (match handle.reaches with
                      | End { channel = Made _; _ } -> Error "only a program opens a channel of its own"
                      | End { channel = Hosted _; _ } -> Ok handle
-                     | Project | Under _ | Shell | Server _ ->
+                     | Project | Under _ | Shell | Machine _ | Server _ ->
                          List.fold_left
                            (fun found from ->
                              match found with Ok _ -> found | Error _ -> Kernel.Handle.derived ~from handle)
@@ -635,14 +641,14 @@ let class_of os (tool : Value.tool) =
                           })
                   (Api.operation api key))
         | _ -> None)
-    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Enter _ | Leave | Merge _ | Open _ | Duplicate _ | Send _
-    | Receive _ ->
+    | Read _ | Write _ | Edit _ | Grep _ | Shell _ | Run _ | Enter _ | Leave | Merge _ | Open _ | Duplicate _
+    | Send _ | Receive _ ->
         None
   with
   | Some class_ -> class_
   | None -> (
   match (tool, os.allows.net) with
-  | Shell _, _ :: _ ->
+  | (Shell _ | Run _), _ :: _ ->
       Value.Egress
         {
           declined =
@@ -745,7 +751,7 @@ let imaged version os =
                                | Server "model" -> Some Device.Held_model
                                | Server "person" -> Some Device.Held_person
                                | Server "fetch" -> Some Device.Held_fetch
-                               | Project | Under _ | Shell | Server _ | End _ -> None)
+                               | Project | Under _ | Shell | Machine _ | Server _ | End _ -> None)
                              os.allows.handles))) );
                ("skills", texts (List.sort String.compare (List.map Lang.Skill.source (os.skills @ os.saved))));
                ("seconds", `Int os.allows.seconds);
@@ -773,23 +779,23 @@ let replays ~abi:logged ~image:recorded os =
   | 4, handles, _
     when List.exists
            (fun (_, (handle : Kernel.Handle.t)) ->
-             match handle.reaches with Server _ -> true | Project | Under _ | Shell | End _ -> false)
+             match handle.reaches with Server _ -> true | Project | Under _ | Shell | Machine _ | End _ -> false)
            handles ->
       Error "the log speaks ABI 4, which has no server handles, and this OS grants one"
   | 5, handles, _
     when List.exists
            (fun (_, (handle : Kernel.Handle.t)) ->
              match handle.reaches with
-             | Server "model" | Project | Under _ | Shell | End _ -> false
+             | Server "model" | Project | Under _ | Shell | Machine _ | End _ -> false
              | Server _ -> true)
            handles ->
       Error "the log speaks ABI 5, whose only server handle is the model's, and this OS grants another"
   | (4 | 5), handles, _
     when List.exists
            (fun (_, (handle : Kernel.Handle.t)) ->
-             match handle.reaches with End _ -> true | Project | Under _ | Shell | Server _ -> false)
+             match handle.reaches with End _ | Machine _ -> true | Project | Under _ | Shell | Server _ -> false)
            handles ->
-      Error "the log speaks an ABI before 6, which has no channels, and this OS grants a channel end"
+      Error "the log speaks an ABI before 6, which has no channels or machines, and this OS grants one"
   | (2 | 3 | 4 | 5 | 6), _, _ -> (
       match String.equal (imaged logged os) recorded with
       | true -> Ok os

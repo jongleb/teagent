@@ -342,7 +342,21 @@ such as `buildBox` (R-T182). A server is told who asks: `answer ~caller request`
 the host gave the OS the call runs in with `Os.calling (Named "agentA") os`, or `Unnamed`. The
 host built that OS, so it knows its rights from the name, and one root such as `/ui` can answer
 each process with only what that process may see (R-T183); an OS made from another, such as a
-spawned child's, keeps its name until the host gives it another. A property test
+spawned child's, keeps its name until the host gives it another.
+
+A served root can also be a machine: the object `Machine /box`, reached with the right `exec`
+and typed `Handle Shell` in `Agent`, so `shellIn box "make"` runs `make` there. It is the call
+`Run { root; command }`, and the server gets `Scheme.Run { command; folder; staged; hidden;
+hosts; seconds }`: it runs the command with `sh` in a copy of its files with the program's staged
+changes under the root written over them, the hidden mounts taken out, no network but `hosts`
+(the OS's), for at most `seconds`, and answers `Ran { out; code; changed }`, each changed file
+with what it held before and after. teagent stages those changes like a local contained
+command's, so they reach the machine only through the diff and a `Commit`. Keeping the copy
+apart, the network shut and the time bounded is the server's work (TeaIDE's daemon): teagent
+cannot sandbox another machine. `Unavailable` is `Conflict "…: the mount is offline: …"` and
+`Unsupported` is `Denied`. What the command prints counts as the root's text, from outside. An
+OS that offers `bash` holds `exec` on the machine of every served root, so a handle on it can be
+derived; the output streams only to the host, which owns the link. A property test
 checks that a served root reads, writes, removes and greps like the folder its program keeps; a
 second test checks a remote server: one `Search` per grep, `Stat` and `Write` alone on commit, and
 the offline answers.

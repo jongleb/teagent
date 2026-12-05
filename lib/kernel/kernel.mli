@@ -32,6 +32,8 @@ module Object : sig
     | Project  (** Every file of the project. *)
     | Under of Tools.Path.t  (** The files under one directory of the project or of a bound root. *)
     | Shell  (** The session's shell. *)
+    | Machine of Tools.Path.t
+        (** The commands of the machine that serves this root, each in a copy of its files. *)
     | Server of string  (** A server the host implements, such as [model]; its calls are [name.*]. *)
     | End of End.t  (** One end of a channel; its calls are [send] and [receive]. *)
 end

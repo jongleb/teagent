@@ -7,7 +7,9 @@ project or outside it, or the shell, and its type shows what it may do there.
 - `readIn`, `writeIn`, `editIn` and `grepIn` work like `read`, `write`, `edit` and `grep`, on
   the handle's directory: paths are relative to it, and `grepIn` gives them that way too. A path
   that leaves the directory (`..`, an absolute path, a link out of it) is `Denied`.
-- `shellIn` runs a command through a shell handle.
+- `shellIn` runs a command through a shell handle. A shell handle may reach a remote machine, such as `box`:
+  the command runs there in a copy of its files, without network, and the files it changes come back
+  as changes the person reviews, like a local command's. A machine that cannot be reached is `Conflict`.
 - A `Handle Server` value reaches a server and goes first in its module's calls: `model` in
   `Model.judge model question answers`, `person` in `Person.ask person question answers`, `fetch`
   in `Fetch.get fetch url` and `Fetch.post fetch url body`.

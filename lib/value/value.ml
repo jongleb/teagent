@@ -78,6 +78,8 @@ and tool =
   | Edit of { path : string; old : string; new_ : string }
   | Grep of { pattern : string; glob : string }
   | Shell of string
+  | Run of { root : string; command : string }
+      (** A command on the machine that serves this root, in a copy of its files; through a handle only. *)
   | Call of { name : string; argument : t }  (** A call a driver answers, such as [fetch.get]. *)
   | Enter of (Tools.Path.t * Tools.mount) list  (** A child process begins, narrower by these. *)
   | Leave  (** The child process ends; its changes come back as a value. *)
@@ -108,6 +110,7 @@ let sources (tool : tool) =
   | Read path -> [ File path ]
   | Grep { glob; _ } -> [ Search glob ]
   | Shell _ -> [ Command ]
+  | Run { root; _ } -> [ Command; File root ]
   | Leave | Merge _ -> [ Child ]
   | Call { name; _ } -> [ Driver name ]
   | Receive _ -> [ Driver "channel.receive" ]
@@ -369,6 +372,7 @@ let held_to_json name (handle : Kernel.Handle.t) : Yojson.Safe.t =
       | Project -> ("fs", `String ".")
       | Under directory -> ("fs", `String (directory :> string))
       | Shell -> ("shell", `Null)
+      | Machine root -> ("machine", `String (root :> string))
       | Server server -> ("server", `String server)
       | End at -> ("end", end_to_json at));
       ("rights", `List (List.map (fun right -> `String (Kernel.Right.name right)) handle.rights));
@@ -395,6 +399,9 @@ let held_of_json (json : Yojson.Safe.t) =
             Result.map_error (fun _ -> "not a directory: " ^ directory)
               (Result.map (fun directory -> Kernel.Object.Under directory) (Tools.Path.of_rooted directory))
         | "shell", `Null -> Ok Shell
+        | "machine", `String root ->
+            Result.map_error (fun _ -> "not a root: " ^ root)
+              (Result.map (fun root -> Kernel.Object.Machine root) (Tools.Path.of_rooted root))
         | "server", `String server -> Ok (Server server)
         | "end", at -> Result.map (fun at -> Kernel.Object.End at) (end_of_json at)
         | kind, other -> Error ("not a handle's object: " ^ kind ^ " " ^ Yojson.Safe.to_string other)
@@ -436,6 +443,7 @@ let tool_to_json (tool : tool) : Yojson.Safe.t =
   | Grep { pattern; glob } ->
       `Assoc [ ("grep", `Assoc [ ("pattern", `String pattern); ("glob", `String glob) ]) ]
   | Shell command -> `Assoc [ ("shell", `String command) ]
+  | Run { root; command } -> `Assoc [ ("run", `Assoc [ ("root", `String root); ("command", `String command) ]) ]
   | Call { name; argument } ->
       `Assoc [ ("call", `Assoc [ ("name", `String name); ("argument", to_json argument) ]) ]
   | Enter mounts ->
@@ -497,6 +505,7 @@ let tool_of_json (json : Yojson.Safe.t) : (tool, string) result =
   | `Assoc [ ("grep", `Assoc [ ("pattern", `String pattern); ("glob", `String glob) ]) ] ->
       Ok (Grep { pattern; glob })
   | `Assoc [ ("shell", `String command) ] -> Ok (Shell command)
+  | `Assoc [ ("run", `Assoc [ ("root", `String root); ("command", `String command) ]) ] -> Ok (Run { root; command })
   | `Assoc [ ("call", `Assoc [ ("name", `String name); ("argument", argument) ]) ] ->
       Result.map (fun argument -> Call { name; argument }) (of_json argument)
   | `Assoc [ ("enter", `List mounts) ] ->

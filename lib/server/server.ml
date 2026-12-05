@@ -207,31 +207,65 @@ module Model = struct
 end
 
 module Program = struct
-  type t = { program : Interp.t; job : Job.t; mutable server : Live.Server.t }
+  type tasks = { handler : Handler.Overlay.t Handler.t; process : Kernel.Process.t }
+  type t = { program : Interp.t; job : Job.t; tasks : tasks option; lock : Lwt_mutex.t; mutable server : Live.Server.t }
 
-  let started program server job =
-    Result.map (fun server -> { program; job; server }) (Live.Server.started program server)
+  let started ?tasks program server job =
+    Result.map (fun server -> { program; job; tasks; lock = Lwt_mutex.create (); server }) (Live.Server.started program server)
 
   let scheme served = Live.Server.scheme served.server
 
   let answered served request =
-    match Lwt.state (Job.ended served.job) with
-    | Return ending -> Lwt.return (Scheme.Refused ("the server stopped: " ^ Job.explained ending))
-    | Sleep | Fail _ ->
-        let before = Interp.used served.program in
-        let outcome = Live.Server.answered served.server request in
-        Job.charge served.job Steps (Interp.used served.program - before);
-        Lwt.return
-          (match outcome with
-          | Ok (response, server) ->
-              served.server <- server;
-              response
-          | Error problem ->
-              Scheme.Refused
-                ("the server failed: "
-                ^
-                match problem with
-                | `Interp Interp.Budget_exhausted -> "it ran out of steps"
-                | `Interp (Crashed reason | Stuck reason | Too_large reason) | `Live reason -> reason
-                | `Undeclared (global : Value.global) -> global.module_name ^ "." ^ global.name ^ " is not declared"))
+    let stopped ending = Scheme.Refused ("the server stopped: " ^ Job.explained ending) in
+    let failed problem =
+      Scheme.Refused
+        ("the server failed: "
+        ^
+        match problem with
+        | `Interp Interp.Budget_exhausted -> "it ran out of steps"
+        | `Interp (Interp.Crashed reason | Stuck reason | Too_large reason) | `Live reason -> reason
+        | `Undeclared (global : Value.global) -> global.module_name ^ "." ^ global.name ^ " is not declared")
+    in
+    let charged run =
+      let before = Interp.used served.program in
+      let* outcome = run () in
+      Job.charge served.job Steps (Interp.used served.program - before);
+      Lwt.return outcome
+    in
+    let rec settled (pending : Live.Server.reply) queue =
+      match (Lwt.state (Job.ended served.job), queue, pending, served.tasks) with
+      | Return ending, _, _, _ -> Lwt.return (stopped ending)
+      | (Sleep | Fail _), [], Answer response, _ -> Lwt.return response
+      | (Sleep | Fail _), [], Wait, _ -> Lwt.return (Scheme.Refused "the server waited, and no task brought its response")
+      | (Sleep | Fail _), _ :: _, _, None ->
+          Lwt.return (Scheme.Refused "the server asked for tasks, and its host runs none for it")
+      | (Sleep | Fail _), task :: rest, _, Some { handler; process } -> (
+          let* outcome, overlay =
+            charged (fun () -> Handler.interpret process handler served.program Handler.Overlay.empty task)
+          in
+          match (outcome, Handler.Overlay.changes overlay) with
+          | Finished (Ok message), [] -> (
+              let* updated = charged (fun () -> Lwt.return (Live.Server.updated served.server message)) in
+              match updated with
+              | Ok (reply, server, more) ->
+                  served.server <- server;
+                  settled (match pending with Wait -> reply | Answer _ -> pending) (rest @ more)
+              | Error problem -> Lwt.return (failed problem))
+          | Finished (Ok _), _ :: _ -> Lwt.return (Scheme.Refused "a task of the server changed files, and a server's tasks may only read")
+          | Finished (Error (`Failed value)), _ -> Lwt.return (Scheme.Refused ("a task of the server failed: " ^ Value.to_elm value))
+          | Finished (Error (`Interp problem)), _ -> Lwt.return (failed (`Interp problem))
+          | Finished (Error `Exhausted), _ -> Lwt.return (Scheme.Refused "a task of the server used up its tool calls")
+          | Stopped _, _ -> Lwt.return (Scheme.Refused "a task of the server was held back")
+          | Reached _, _ -> Lwt.return (Scheme.Refused "a task of the server reached a hole"))
+    in
+    Lwt_mutex.with_lock served.lock (fun () ->
+        match Lwt.state (Job.ended served.job) with
+        | Return ending -> Lwt.return (stopped ending)
+        | Sleep | Fail _ -> (
+            let* answered = charged (fun () -> Lwt.return (Live.Server.answered served.server request)) in
+            match answered with
+            | Ok (reply, server, tasks) ->
+                served.server <- server;
+                settled reply tasks
+            | Error problem -> Lwt.return (failed problem)))
 end

@@ -1,4 +1,4 @@
 (library
  (name server)
  (public_name teagent.server)
- (libraries driver interp job live llm scheme value lwt))
+ (libraries driver handler interp job kernel live llm scheme value lwt))

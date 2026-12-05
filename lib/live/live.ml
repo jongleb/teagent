@@ -179,17 +179,19 @@ let powers ~devices modules =
     (Lang.calls modules)
 
 module Server = struct
-  type t = { program : Interp.t; scheme : string; model : Value.t; answer : Value.closure }
+  type t = { program : Interp.t; scheme : string; model : Value.t; answer : Value.closure; update : Value.closure }
+  type reply = Answer of Scheme.response | Wait
 
   let started program (server : Value.global) =
     Result.bind (Interp.lookup program server) (fun value ->
         match plain value with
         | V_constr { constructor = { module_name = "Scheme"; name = "Server" }; arguments = [ fields ] } -> (
             match plain fields with
-            | V_record [ ("answer", answer); ("init", model); ("scheme", scheme) ] -> (
+            | V_record [ ("answer", answer); ("init", model); ("scheme", scheme); ("update", update) ] -> (
                 match plain scheme with
                 | V_string scheme ->
-                    Result.map (fun answer -> { program; scheme; model; answer }) (function_of "answer" answer)
+                    Result.bind (function_of "answer" answer) (fun answer ->
+                        Result.map (fun update -> { program; scheme; model; answer; update }) (function_of "update" update))
                 | other -> Error (`Live ("the scheme of a server is not text: " ^ Value.to_elm other)))
             | other -> Error (`Live ("not the fields of a Scheme.server: " ^ Value.to_elm other)))
         | other ->
@@ -197,16 +199,7 @@ module Server = struct
 
   let scheme server = server.scheme
 
-  let answered server (request : Scheme.request) =
-    let made name arguments : Value.t = V_constr { constructor = { module_name = "Scheme"; name }; arguments } in
-    let asked =
-      match request with
-      | List path -> Some (made "List" [ V_string path ])
-      | Read path -> Some (made "Read" [ V_string path ])
-      | Write { path; text } -> Some (made "Write" [ V_string path; V_string text ])
-      | Remove path -> Some (made "Remove" [ V_string path ])
-      | Search _ | Stat _ | Commit _ -> None
-    in
+  let replied server (answered : Value.t) =
     let text what value =
       match plain value with V_string text -> Ok text | other -> Error (`Live (what ^ " is not text: " ^ Value.to_elm other))
     in
@@ -223,7 +216,7 @@ module Server = struct
           | _ -> Error (`Live ("not an entry: " ^ Value.to_elm value)))
       | other -> Error (`Live ("not an entry: " ^ Value.to_elm other))
     in
-    let response value : (Scheme.response, _) result =
+    let reply value =
       match plain value with
       | V_constr { constructor = { module_name = "Scheme"; name }; arguments } -> (
           match (name, arguments) with
@@ -231,28 +224,43 @@ module Server = struct
               match plain entries with
               | V_list entries ->
                   Result.map
-                    (fun entries -> Scheme.Listing entries)
+                    (fun entries -> Answer (Scheme.Listing entries))
                     (List.fold_right
                        (fun item listed -> Result.bind listed (fun listed -> Result.map (fun item -> item :: listed) (entry item)))
                        entries (Ok []))
               | other -> Error (`Live ("a listing that is not a list: " ^ Value.to_elm other)))
           | "Contents", [ held ] ->
-              Result.map (fun text -> Scheme.Contents { text; version = None }) (text "the contents" held)
-          | "Done", [] -> Ok Done
-          | "Missing", [ path ] -> Result.map (fun path -> Scheme.Missing path) (text "a missing path" path)
-          | "Refused", [ why ] -> Result.map (fun why -> Scheme.Refused why) (text "a refusal" why)
+              Result.map (fun text -> Answer (Scheme.Contents { text; version = None })) (text "the contents" held)
+          | "Done", [] -> Ok (Answer Done)
+          | "Missing", [ path ] -> Result.map (fun path -> Answer (Scheme.Missing path)) (text "a missing path" path)
+          | "Refused", [ why ] -> Result.map (fun why -> Answer (Scheme.Refused why)) (text "a refusal" why)
+          | "Wait", [] -> Ok Wait
           | _ -> Error (`Live ("not a Scheme.Response: " ^ Value.to_elm value)))
       | other -> Error (`Live ("not a Scheme.Response: " ^ Value.to_elm other))
     in
+    match plain answered with
+    | V_tuple [ answer; model; command ] ->
+        Result.bind (commanded server.program command) (fun tasks ->
+            Result.map (fun reply -> (reply, { server with model }, tasks)) (reply answer))
+    | other -> Error (`Live ("not a ( Response, model, Cmd msg ): " ^ Value.to_elm other))
+
+  let answered server (request : Scheme.request) =
+    let made name arguments : Value.t = V_constr { constructor = { module_name = "Scheme"; name }; arguments } in
+    let asked =
+      match request with
+      | List path -> Some (made "List" [ V_string path ])
+      | Read path -> Some (made "Read" [ V_string path ])
+      | Write { path; text } -> Some (made "Write" [ V_string path; V_string text ])
+      | Remove path -> Some (made "Remove" [ V_string path ])
+      | Search _ | Stat _ | Commit _ -> None
+    in
     match asked with
-    | None -> Ok (Scheme.Unsupported, server)
+    | None -> Ok (Answer Scheme.Unsupported, server, [])
     | Some asked ->
+        traced "live.answer" server.program @@ fun () ->
+        Result.bind (applied server.program (V_closure server.answer) [ asked; server.model ]) (replied server)
+
+  let updated server message =
     traced "live.answer" server.program @@ fun () ->
-    Result.bind (applied server.program (V_closure server.answer) [ asked; server.model ]) (fun answered ->
-        match plain answered with
-        | V_tuple [ answer; model; command ] ->
-            Result.bind (commanded server.program command) (function
-              | [] -> Result.map (fun answer -> (answer, { server with model })) (response answer)
-              | _ :: _ -> Error (`Live "the server asked for tasks, and a server's tasks are not run yet"))
-        | other -> Error (`Live ("not a ( Response, model, Cmd msg ): " ^ Value.to_elm other)))
+    Result.bind (applied server.program (V_closure server.update) [ message; server.model ]) (replied server)
 end

@@ -140,18 +140,31 @@ answer : Scheme.Request -> Files -> ( Scheme.Response, Files, Cmd Never )
 
 A request names a path under the scheme, `""` for its root: `List folder`, `Read path`,
 `Write path text` (the file's whole text) and `Remove path`. The answer is `Listing entries`
-(each `{ name, kind = File | Folder, size }`), `Contents text`, `Done`, `Missing path` or
-`Refused why`, the next model, and commands. `Scheme.Server` is built only with `Scheme.server`,
-so it can grow fields without breaking a program that serves one. A server's commands are not run
-yet: an answer with any is refused, and running them under the program's ceiling and journal,
-as a view's are, is what an S3 or SQLite server will need.
+(each `{ name, kind = File | Folder, size }`), `Contents text`, `Done`, `Missing path`,
+`Refused why` or `Wait`, the next model, and commands. `Scheme.Server` is built only with
+`Scheme.server` or `Scheme.serverWith`, so it can grow fields without breaking a program that
+serves one.
 
-On the host, `Live.Server.started program server` reads the value and `Live.Server.answered`
-answers one request, giving the server with its next model. `Server.Program.started program
-server job` keeps that model between requests, charges each request's steps to the job (the
-program's own budget, `Each n`, bounds one request) and answers `Refused` once the job ends or
-when the program fails, saying why. `Os.serving name (fun ~caller:_ -> Server.Program.answered served) os` mounts
-it as the root `/name` (R-T168): see `docs/micro-os.md`, "Served roots".
+A server that needs the world to answer, such as one that shows an S3 bucket or a SQLite file as
+a folder, is built with `Scheme.serverWith { scheme, init, answer, update }`: `answer` returns
+`Wait` with the tasks to run (`Live.attempt`, `Live.perform`), and
+`update : msg -> model -> ( Response, model, Cmd msg )` gets each task's result and may answer
+the waiting request, or `Wait` again with more tasks. Every task of a request runs before its
+response leaves, and the requests to one server run one at a time, so its model never sees two
+at once. A server built with `Scheme.server` has no update: its tasks' results are refused.
+
+On the host, `Live.Server.started program server` reads the value, and `Live.Server.answered`
+and `Live.Server.updated` give the reply (`Answer response` or `Wait`), the server with its next
+model, and the tasks. `Server.Program.started ~tasks:{ handler; process } program server job`
+keeps that model between requests and runs the tasks with `handler`, which the host builds under
+the manifest's ceiling and with its journal (`Handler.ceiled grants`, so a `fetch` to a host the
+manifest does not list is refused before anything goes out), holding the handles of `process`.
+Each request's steps, the tasks' included, are charged to the job (the program's own budget,
+`Each n`, bounds one evaluation), and once the job ends the server answers `Refused`. A task that
+fails, is held back or changes files answers the request `Refused`, saying why: a server's tasks
+may read and fetch, not write. Without `~tasks`, a server that asks for tasks is refused.
+`Os.serving name (fun ~caller:_ -> Server.Program.answered served) os` mounts it as the root
+`/name` (R-T168): see `docs/micro-os.md`, "Served roots".
 
 A host can also mount a server it writes itself, such as one that reaches a remote daemon over
 ssh (R-T178). The OCaml protocol, `Scheme.request` and `Scheme.response`, has more than an Elm

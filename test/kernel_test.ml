@@ -2860,7 +2860,7 @@ let () =
               Contents { text = "alpha\nbeta\n"; version = None },
               [ (Steps, steps) ],
               Refused "the server stopped: Stopped",
-              Refused "the server failed: the server asked for tasks, and a server's tasks are not run yet" )
+              Refused "the server asked for tasks, and its host runs none for it" )
             when denied read && denied secret && steps > 0 ->
               ()
           | through, _, _, _, _, after, _, stopped, tasked ->
@@ -2888,6 +2888,93 @@ let () =
           with
           | Ok _, Error _, Error twice, Error _ when holds "two roots are called scratch" twice -> ()
           | _ -> failwith "a root built once did not mount in two OSes as the same root" );
+      ( "a server's tasks run under its ceiling and journal, and their result answers the request that waits",
+        fun () ->
+          let source =
+            "module Bucket exposing (server)\n\n\
+             import Agent exposing (..)\n\
+             import Fetch\n\
+             import Live\n\
+             import Scheme\n\n\n\
+             type Msg\n\
+            \    = Fetched String (Result Fetch.FetchErr Fetch.Response)\n\n\n\
+             server : Scheme.Server Int Msg\n\
+             server =\n\
+            \    Scheme.serverWith { scheme = \"bucket\", init = 0, answer = answer, update = update }\n\n\n\
+             answer : Scheme.Request -> Int -> ( Scheme.Response, Int, Cmd Msg )\n\
+             answer request fetched =\n\
+            \    case request of\n\
+            \        Scheme.Read \"slow\" ->\n\
+            \            ( Scheme.Wait, fetched, Cmd.none )\n\n\
+            \        Scheme.Read path ->\n\
+            \            ( Scheme.Wait, fetched, Live.attempt (Fetched path) (Fetch.get (\"https://\" ++ path)) )\n\n\
+            \        _ ->\n\
+            \            ( Scheme.Missing \"\", fetched, Cmd.none )\n\n\n\
+             update : Msg -> Int -> ( Scheme.Response, Int, Cmd Msg )\n\
+             update (Fetched path result) fetched =\n\
+            \    case result of\n\
+            \        Ok response ->\n\
+            \            ( Scheme.Contents (response.body ++ \" #\" ++ String.fromInt (fetched + 1)), fetched + 1, Cmd.none )\n\n\
+            \        Err _ ->\n\
+            \            ( Scheme.Refused (\"could not fetch \" ++ path), fetched, Cmd.none )\n"
+          in
+          let global = { Value.module_name = "Bucket"; name = "server" } in
+          let modules =
+            match Lang.compile_modules (Lang.Calls.plugging [ Device.Fetch ] Lang.Calls.pure) [ ("Bucket", source) ] ~entries:[ global ] with
+            | Ok modules -> modules
+            | Error report -> failwith ("the bucket server did not compile:\n" ^ report)
+          in
+          let journal = ref [] in
+          let handler =
+            Handler.ceiled [ Handler.Ceiling.Hosts [ "data.example" ] ] ~class_of:(fun _ -> Value.Pure)
+              {
+                perform =
+                  (fun tool _ overlay ->
+                    journal := tool :: !journal;
+                    Lwt.return
+                      (Handler.Performed
+                         ( Ok (Value.V_record [ ("body", V_string "object"); ("status", V_number 200.) ]),
+                           overlay )));
+              }
+          in
+          let job = Job.root ~clock:(fun _ -> fst (Lwt.wait ())) ~journal:Job.Journal.unkept (Os.granted "/w" ~net:[]) Job.Quota.unlimited in
+          let served =
+            Result.get_ok
+              (Server.Program.started
+                 ~tasks:{ handler; process = Kernel.Process.of_table Kernel.Table.empty }
+                 (Interp.load ~budget:(Each 1_000_000) modules) global job)
+          in
+          let untasked =
+            Result.get_ok (Server.Program.started (Interp.load ~budget:(Each 1_000_000) modules) global job)
+          in
+          let asked served request = Lwt_main.run (Server.Program.answered served request) in
+          let together =
+            let first = Server.Program.answered served (Read "data.example/a") in
+            let second = Server.Program.answered served (Read "data.example/b") in
+            Lwt_main.run (Lwt.both first second)
+          in
+          let outside = asked served (Read "evil.example/x") in
+          let slow = asked served (Read "slow") in
+          let bare = asked untasked (Read "data.example/a") in
+          match (together, outside, slow, bare, List.rev !journal, (Job.seen job).used) with
+          | ( (Contents { text = "object #1"; _ }, Contents { text = "object #2"; _ }),
+              Refused "could not fetch evil.example/x",
+              Refused "the server waited, and no task brought its response",
+              Refused "the server asked for tasks, and its host runs none for it",
+              [ Call { name = "fetch.get"; argument = V_string "https://data.example/a" };
+                Call { name = "fetch.get"; argument = V_string "https://data.example/b" } ],
+              [ (Steps, steps) ] )
+            when steps > 0 ->
+              ()
+          | (one, two), outside, slow, _, journal, _ ->
+              let shown = function
+                | Scheme.Contents { text; _ } -> text
+                | Refused why -> "refused: " ^ why
+                | _ -> "something else"
+              in
+              failwith
+                (Printf.sprintf "bucket: %s / %s / %s / %s; journal %d calls" (shown one) (shown two) (shown outside)
+                   (shown slow) (List.length journal)) );
       ( "a served root knows which OS asks, so one /ui shows each process only what it may see",
         fun () ->
           let refs = [ ("file/x", "Mira's notes"); ("person/mira", "Mira"); ("widget/SentryIssues", "issues for Mira") ] in

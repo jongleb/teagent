@@ -27,7 +27,11 @@ end
 module Program : sig
   type t
 
-  val started : Interp.t -> Value.global -> Job.t -> (t, [> Live.error ]) result
+  (** How a server's tasks run: a handler under its manifest's ceiling, with the journal, and the
+      handles the tasks hold. *)
+  type tasks = { handler : Handler.Overlay.t Handler.t; process : Kernel.Process.t }
+
+  val started : ?tasks:tasks -> Interp.t -> Value.global -> Job.t -> (t, [> Live.error ]) result
   val scheme : t -> string
   val answered : t -> Scheme.request -> Scheme.response Lwt.t
 end

@@ -5,6 +5,7 @@ module Scheme exposing
     , Response(..)
     , Server
     , server
+    , serverWith
     )
 
 
@@ -21,6 +22,7 @@ type Response
     | Done
     | Missing String
     | Refused String
+    | Wait
 
 
 type Kind
@@ -37,6 +39,7 @@ type Server model msg
         { scheme : String
         , init : model
         , answer : Request -> model -> ( Response, model, Cmd msg )
+        , update : msg -> model -> ( Response, model, Cmd msg )
         }
 
 
@@ -47,4 +50,20 @@ server :
     }
     -> Server model msg
 server served =
-    Server { scheme = served.scheme, init = served.init, answer = served.answer }
+    Server
+        { scheme = served.scheme
+        , init = served.init
+        , answer = served.answer
+        , update = \_ model -> ( Refused "this server has no update for the result of a task", model, Cmd.none )
+        }
+
+
+serverWith :
+    { scheme : String
+    , init : model
+    , answer : Request -> model -> ( Response, model, Cmd msg )
+    , update : msg -> model -> ( Response, model, Cmd msg )
+    }
+    -> Server model msg
+serverWith served =
+    Server { scheme = served.scheme, init = served.init, answer = served.answer, update = served.update }

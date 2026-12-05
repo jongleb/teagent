@@ -24,7 +24,13 @@ val powers : devices:Device.t list -> Lang.t list -> (Lang.call * power) list
 module Server : sig
   type t
 
+  (** What a server's answer or update gives the request it serves. *)
+  type reply =
+    | Answer of Scheme.response
+    | Wait  (** No response yet: the result of a task will bring it, through [update]. *)
+
   val started : Interp.t -> Value.global -> (t, [> error ]) result
   val scheme : t -> string
-  val answered : t -> Scheme.request -> (Scheme.response * t, [> error ]) result
+  val answered : t -> Scheme.request -> (reply * t * Value.task list, [> error ]) result
+  val updated : t -> Value.t -> (reply * t * Value.task list, [> error ]) result
 end

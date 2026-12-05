@@ -2968,26 +2968,26 @@ let () =
              import Live\n\
              import Scheme\n\n\n\
              type Msg\n\
-            \    = Fetched String (Result Fetch.FetchErr Fetch.Response)\n\n\n\
+            \    = Fetched Scheme.Key String (Result Fetch.FetchErr Fetch.Response)\n\n\n\
              server : Scheme.Server Int Msg\n\
              server =\n\
             \    Scheme.serverWith { scheme = \"bucket\", init = 0, answer = answer, update = update }\n\n\n\
-             answer : Scheme.Request -> Int -> ( Scheme.Response, Int, Cmd Msg )\n\
-             answer request fetched =\n\
+             answer : Scheme.Key -> Scheme.Request -> Int -> ( Scheme.Response, Int, Cmd Msg )\n\
+             answer key request fetched =\n\
             \    case request of\n\
             \        Scheme.Read \"slow\" ->\n\
             \            ( Scheme.Wait, fetched, Cmd.none )\n\n\
             \        Scheme.Read path ->\n\
-            \            ( Scheme.Wait, fetched, Live.attempt (Fetched path) (Fetch.get (\"https://\" ++ path)) )\n\n\
+            \            ( Scheme.Wait, fetched, Live.attempt (Fetched key path) (Fetch.get (\"https://\" ++ path)) )\n\n\
             \        _ ->\n\
             \            ( Scheme.Missing \"\", fetched, Cmd.none )\n\n\n\
-             update : Msg -> Int -> ( Scheme.Response, Int, Cmd Msg )\n\
-             update (Fetched path result) fetched =\n\
+             update : Msg -> Int -> ( List ( Scheme.Key, Scheme.Response ), Int, Cmd Msg )\n\
+             update (Fetched key path result) fetched =\n\
             \    case result of\n\
             \        Ok response ->\n\
-            \            ( Scheme.Contents (response.body ++ \" #\" ++ String.fromInt (fetched + 1)), fetched + 1, Cmd.none )\n\n\
+            \            ( [ ( key, Scheme.Contents (response.body ++ \" #\" ++ String.fromInt (fetched + 1)) ) ], fetched + 1, Cmd.none )\n\n\
             \        Err _ ->\n\
-            \            ( Scheme.Refused (\"could not fetch \" ++ path), fetched, Cmd.none )\n"
+            \            ( [ ( key, Scheme.Refused (\"could not fetch \" ++ path) ) ], fetched, Cmd.none )\n"
           in
           let global = { Value.module_name = "Bucket"; name = "server" } in
           let modules =
@@ -2995,16 +2995,22 @@ let () =
             | Ok modules -> modules
             | Error report -> failwith ("the bucket server did not compile:\n" ^ report)
           in
-          let journal = ref [] in
+          let journal = ref [] and flying = ref 0 and most = ref 0 in
           let handler =
             Handler.ceiled [ Handler.Ceiling.Hosts [ "data.example" ] ] ~class_of:(fun _ -> Value.Pure)
               {
                 perform =
                   (fun tool _ overlay ->
                     journal := tool :: !journal;
+                    incr flying;
+                    most := max !most !flying;
+                    let body = match tool with Call { argument = V_string url; _ } -> url | _ -> "" in
+                    let rec paused times = match times with 0 -> Lwt.return_unit | _ -> Lwt.bind (Lwt.pause ()) (fun () -> paused (times - 1)) in
+                    let* () = paused (match String.ends_with ~suffix:"/a" body with true -> 5 | false -> 1) in
+                    decr flying;
                     Lwt.return
                       (Handler.Performed
-                         ( Ok (Value.V_record [ ("body", V_string "object"); ("status", V_number 200.) ]),
+                         ( Ok (Value.V_record [ ("body", V_string body); ("status", V_number 200.) ]),
                            overlay )));
               }
           in
@@ -3028,14 +3034,14 @@ let () =
           let slow = asked served (Read "slow") in
           let bare = asked untasked (Read "data.example/a") in
           match (together, outside, slow, bare, List.rev !journal, (Job.seen job).used) with
-          | ( (Contents { text = "object #1"; _ }, Contents { text = "object #2"; _ }),
+          | ( (Contents { text = "https://data.example/a #2"; _ }, Contents { text = "https://data.example/b #1"; _ }),
               Refused "could not fetch evil.example/x",
               Refused "the server waited, and no task brought its response",
               Refused "the server asked for tasks, and its host runs none for it",
               [ Call { name = "fetch.get"; argument = V_string "https://data.example/a" };
                 Call { name = "fetch.get"; argument = V_string "https://data.example/b" } ],
               [ (Steps, steps) ] )
-            when steps > 0 ->
+            when steps > 0 && !most = 2 ->
               ()
           | (one, two), outside, slow, _, journal, _ ->
               let shown = function

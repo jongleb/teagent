@@ -1,5 +1,6 @@
 module Scheme exposing
     ( Entry
+    , Key
     , Kind(..)
     , Request(..)
     , Response(..)
@@ -25,6 +26,10 @@ type Response
     | Wait
 
 
+type Key
+    = Key Int
+
+
 type Kind
     = File
     | Folder
@@ -38,8 +43,8 @@ type Server model msg
     = Server
         { scheme : String
         , init : model
-        , answer : Request -> model -> ( Response, model, Cmd msg )
-        , update : msg -> model -> ( Response, model, Cmd msg )
+        , answer : Key -> Request -> model -> ( Response, model, Cmd msg )
+        , update : msg -> model -> ( List ( Key, Response ), model, Cmd msg )
         }
 
 
@@ -53,16 +58,16 @@ server served =
     Server
         { scheme = served.scheme
         , init = served.init
-        , answer = served.answer
-        , update = \_ model -> ( Refused "this server has no update for the result of a task", model, Cmd.none )
+        , answer = \_ request model -> served.answer request model
+        , update = \_ model -> ( [], model, Cmd.none )
         }
 
 
 serverWith :
     { scheme : String
     , init : model
-    , answer : Request -> model -> ( Response, model, Cmd msg )
-    , update : msg -> model -> ( Response, model, Cmd msg )
+    , answer : Key -> Request -> model -> ( Response, model, Cmd msg )
+    , update : msg -> model -> ( List ( Key, Response ), model, Cmd msg )
     }
     -> Server model msg
 serverWith served =

@@ -146,23 +146,26 @@ A request names a path under the scheme, `""` for its root: `List folder`, `Read
 serves one.
 
 A server that needs the world to answer, such as one that shows an S3 bucket or a SQLite file as
-a folder, is built with `Scheme.serverWith { scheme, init, answer, update }`: `answer` returns
-`Wait` with the tasks to run (`Live.attempt`, `Live.perform`), and
-`update : msg -> model -> ( Response, model, Cmd msg )` gets each task's result and may answer
-the waiting request, or `Wait` again with more tasks. Every task of a request runs before its
-response leaves, and the requests to one server run one at a time, so its model never sees two
-at once. A server built with `Scheme.server` has no update: its tasks' results are refused.
+a folder, is built with `Scheme.serverWith { scheme, init, answer, update }`. Its
+`answer : Key -> Request -> model -> ( Response, model, Cmd msg )` gets the request's key, and
+returns `Wait` with the tasks to run (`Live.attempt`, `Live.perform`), keeping the key in their
+messages. `update : msg -> model -> ( List ( Key, Response ), model, Cmd msg )` gets each task's
+result and answers any waiting requests by their keys, with more tasks if it needs them. Many
+requests may wait at once, and their tasks run side by side, so the eight requests teagent sends
+a folder at a time are not a queue; the model still sees one answer or update at a time. A
+request still waiting when no task of the server is left running is refused, with what went wrong
+in the tasks. A server built with `Scheme.server` has no update.
 
-On the host, `Live.Server.started program server` reads the value, and `Live.Server.answered`
-and `Live.Server.updated` give the reply (`Answer response` or `Wait`), the server with its next
-model, and the tasks. `Server.Program.started ~tasks:{ handler; process } program server job`
+On the host, `Live.Server.started program server` reads the value; `Live.Server.answered server
+~key request` gives the reply (`Answer response` or `Wait`), the server with its next model, and
+the tasks, and `Live.Server.updated` gives the keyed responses instead of a reply. `Server.Program.started ~tasks:{ handler; process } program server job`
 keeps that model between requests and runs the tasks with `handler`, which the host builds under
 the manifest's ceiling and with its journal (`Handler.ceiled grants`, so a `fetch` to a host the
 manifest does not list is refused before anything goes out), holding the handles of `process`.
 Each request's steps, the tasks' included, are charged to the job (the program's own budget,
 `Each n`, bounds one evaluation), and once the job ends the server answers `Refused`. A task that
-fails, is held back or changes files answers the request `Refused`, saying why: a server's tasks
-may read and fetch, not write. Without `~tasks`, a server that asks for tasks is refused.
+fails, is held back or changes files gives no message, and a request it left waiting is refused
+saying why: a server's tasks may read and fetch, not write. Without `~tasks`, a server that asks for tasks is refused.
 `Os.serving name (fun ~caller:_ -> Server.Program.answered served) os` mounts it as the root
 `/name` (R-T168): see `docs/micro-os.md`, "Served roots".
 

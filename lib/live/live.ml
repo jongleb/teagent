@@ -199,7 +199,7 @@ module Server = struct
 
   let scheme server = server.scheme
 
-  let replied server (answered : Value.t) =
+  let replied server read (answered : Value.t) =
     let text what value =
       match plain value with V_string text -> Ok text | other -> Error (`Live (what ^ " is not text: " ^ Value.to_elm other))
     in
@@ -241,10 +241,10 @@ module Server = struct
     match plain answered with
     | V_tuple [ answer; model; command ] ->
         Result.bind (commanded server.program command) (fun tasks ->
-            Result.map (fun reply -> (reply, { server with model }, tasks)) (reply answer))
+            Result.map (fun reply -> (reply, { server with model }, tasks)) (read reply answer))
     | other -> Error (`Live ("not a ( Response, model, Cmd msg ): " ^ Value.to_elm other))
 
-  let answered server (request : Scheme.request) =
+  let answered server ~key (request : Scheme.request) =
     let made name arguments : Value.t = V_constr { constructor = { module_name = "Scheme"; name }; arguments } in
     let asked =
       match request with
@@ -258,9 +258,31 @@ module Server = struct
     | None -> Ok (Answer Scheme.Unsupported, server, [])
     | Some asked ->
         traced "live.answer" server.program @@ fun () ->
-        Result.bind (applied server.program (V_closure server.answer) [ asked; server.model ]) (replied server)
+        Result.bind
+          (applied server.program (V_closure server.answer) [ made "Key" [ V_number (Float.of_int key) ]; asked; server.model ])
+          (replied server Fun.id)
 
   let updated server message =
+    let keyed reply (answers : Value.t) =
+      match plain answers with
+      | V_list answers ->
+          List.fold_right
+            (fun pair found ->
+              Result.bind found (fun found ->
+                  match plain pair with
+                  | V_tuple [ key; answer ] -> (
+                      match (plain key, reply answer) with
+                      | V_constr { constructor = { module_name = "Scheme"; name = "Key" }; arguments = [ number ] }, Ok (Answer response) -> (
+                          match plain number with
+                          | V_number key when Float.is_integer key -> Ok ((Float.to_int key, response) :: found)
+                          | other -> Error (`Live ("not a key: " ^ Value.to_elm other)))
+                      | _, Ok Wait -> Error (`Live "Wait answers no request: update gives responses")
+                      | _, (Error _ as failed) -> failed
+                      | other, Ok (Answer _) -> Error (`Live ("not a key: " ^ Value.to_elm other)))
+                  | other -> Error (`Live ("not a ( Key, Response ): " ^ Value.to_elm other))))
+            answers (Ok [])
+      | other -> Error (`Live ("not a list of ( Key, Response ): " ^ Value.to_elm other))
+    in
     traced "live.answer" server.program @@ fun () ->
-    Result.bind (applied server.program (V_closure server.update) [ message; server.model ]) (replied server)
+    Result.bind (applied server.program (V_closure server.update) [ message; server.model ]) (replied server keyed)
 end

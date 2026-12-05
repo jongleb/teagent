@@ -208,64 +208,112 @@ end
 
 module Program = struct
   type tasks = { handler : Handler.Overlay.t Handler.t; process : Kernel.Process.t }
-  type t = { program : Interp.t; job : Job.t; tasks : tasks option; lock : Lwt_mutex.t; mutable server : Live.Server.t }
+
+  type t = {
+    program : Interp.t;
+    job : Job.t;
+    tasks : tasks option;
+    mutable server : Live.Server.t;
+    mutable next : int;
+    mutable waiting : (int * Scheme.response Lwt.u) list;
+    mutable running : int;
+    mutable charged : int;
+    mutable trouble : string list;
+  }
 
   let started ?tasks program server job =
-    Result.map (fun server -> { program; job; tasks; lock = Lwt_mutex.create (); server }) (Live.Server.started program server)
+    Result.map
+      (fun server ->
+        { program; job; tasks; server; next = 1; waiting = []; running = 0; charged = Interp.used program; trouble = [] })
+      (Live.Server.started program server)
 
   let scheme served = Live.Server.scheme served.server
 
   let answered served request =
     let stopped ending = Scheme.Refused ("the server stopped: " ^ Job.explained ending) in
-    let failed problem =
-      Scheme.Refused
-        ("the server failed: "
-        ^
-        match problem with
-        | `Interp Interp.Budget_exhausted -> "it ran out of steps"
-        | `Interp (Interp.Crashed reason | Stuck reason | Too_large reason) | `Live reason -> reason
-        | `Undeclared (global : Value.global) -> global.module_name ^ "." ^ global.name ^ " is not declared")
+    let failure problem =
+      "the server failed: "
+      ^
+      match problem with
+      | `Interp Interp.Budget_exhausted -> "it ran out of steps"
+      | `Interp (Interp.Crashed reason | Stuck reason | Too_large reason) | `Live reason -> reason
+      | `Undeclared (global : Value.global) -> global.module_name ^ "." ^ global.name ^ " is not declared"
     in
-    let charged run =
-      let before = Interp.used served.program in
-      let* outcome = run () in
-      Job.charge served.job Steps (Interp.used served.program - before);
-      Lwt.return outcome
+    let charge () =
+      let now = Interp.used served.program in
+      Job.charge served.job Steps (now - served.charged);
+      served.charged <- now
     in
-    let rec settled (pending : Live.Server.reply) queue =
-      match (Lwt.state (Job.ended served.job), queue, pending, served.tasks) with
-      | Return ending, _, _, _ -> Lwt.return (stopped ending)
-      | (Sleep | Fail _), [], Answer response, _ -> Lwt.return response
-      | (Sleep | Fail _), [], Wait, _ -> Lwt.return (Scheme.Refused "the server waited, and no task brought its response")
-      | (Sleep | Fail _), _ :: _, _, None ->
-          Lwt.return (Scheme.Refused "the server asked for tasks, and its host runs none for it")
-      | (Sleep | Fail _), task :: rest, _, Some { handler; process } -> (
-          let* outcome, overlay =
-            charged (fun () -> Handler.interpret process handler served.program Handler.Overlay.empty task)
+    let respond key response =
+      Option.iter
+        (fun wakener ->
+          served.waiting <- List.remove_assoc key served.waiting;
+          Lwt.wakeup_later wakener response)
+        (List.assoc_opt key served.waiting)
+    in
+    let settled () =
+      match served.running with
+      | 0 ->
+          let why =
+            String.concat "; " ("the server waited, and no task brought its response" :: List.rev served.trouble)
           in
-          match (outcome, Handler.Overlay.changes overlay) with
-          | Finished (Ok message), [] -> (
-              let* updated = charged (fun () -> Lwt.return (Live.Server.updated served.server message)) in
-              match updated with
-              | Ok (reply, server, more) ->
-                  served.server <- server;
-                  settled (match pending with Wait -> reply | Answer _ -> pending) (rest @ more)
-              | Error problem -> Lwt.return (failed problem))
-          | Finished (Ok _), _ :: _ -> Lwt.return (Scheme.Refused "a task of the server changed files, and a server's tasks may only read")
-          | Finished (Error (`Failed value)), _ -> Lwt.return (Scheme.Refused ("a task of the server failed: " ^ Value.to_elm value))
-          | Finished (Error (`Interp problem)), _ -> Lwt.return (failed (`Interp problem))
-          | Finished (Error `Exhausted), _ -> Lwt.return (Scheme.Refused "a task of the server used up its tool calls")
-          | Stopped _, _ -> Lwt.return (Scheme.Refused "a task of the server was held back")
-          | Reached _, _ -> Lwt.return (Scheme.Refused "a task of the server reached a hole"))
+          served.trouble <- [];
+          List.iter (fun (key, _) -> respond key (Scheme.Refused why)) served.waiting
+      | _ -> ()
     in
-    Lwt_mutex.with_lock served.lock (fun () ->
-        match Lwt.state (Job.ended served.job) with
-        | Return ending -> Lwt.return (stopped ending)
-        | Sleep | Fail _ -> (
-            let* answered = charged (fun () -> Lwt.return (Live.Server.answered served.server request)) in
-            match answered with
-            | Ok (reply, server, tasks) ->
-                served.server <- server;
-                settled reply tasks
-            | Error problem -> Lwt.return (failed problem)))
+    let rec launched { handler; process } task =
+      served.running <- served.running + 1;
+      Lwt.async (fun () ->
+          let* outcome =
+            Lwt.catch
+              (fun () -> Lwt.map Result.ok (Handler.interpret process handler served.program Handler.Overlay.empty task))
+              (fun problem -> Lwt.return (Error (Printexc.to_string problem)))
+          in
+          charge ();
+          served.running <- served.running - 1;
+          let troubled why = served.trouble <- why :: served.trouble in
+          (match outcome with
+          | Ok (Finished (Ok message), overlay) when Handler.Overlay.changes overlay = [] -> (
+              match Live.Server.updated served.server message with
+              | Ok (answers, server, more) ->
+                  served.server <- server;
+                  charge ();
+                  List.iter (fun (key, response) -> respond key response) answers;
+                  List.iter (launched { handler; process }) more
+              | Error problem ->
+                  charge ();
+                  troubled (failure problem))
+          | Ok (Finished (Ok _), _) -> troubled "a task of the server changed files, and a server's tasks may only read"
+          | Ok (Finished (Error (`Failed value)), _) -> troubled ("a task of the server failed: " ^ Value.to_elm value)
+          | Ok (Finished (Error (`Interp problem)), _) -> troubled (failure (`Interp problem))
+          | Ok (Finished (Error `Exhausted), _) -> troubled "a task of the server used up its tool calls"
+          | Ok (Stopped _, _) -> troubled "a task of the server was held back"
+          | Ok (Reached _, _) -> troubled "a task of the server reached a hole"
+          | Error problem -> troubled ("a task of the server raised " ^ problem));
+          settled ();
+          Lwt.return_unit)
+    in
+    match Lwt.state (Job.ended served.job) with
+    | Return ending -> Lwt.return (stopped ending)
+    | Sleep | Fail _ -> (
+        let key = served.next in
+        served.next <- key + 1;
+        let answered = Live.Server.answered served.server ~key request in
+        charge ();
+        match (answered, served.tasks) with
+        | Error problem, _ -> Lwt.return (Scheme.Refused (failure problem))
+        | Ok (_, _, _ :: _), None -> Lwt.return (Scheme.Refused "the server asked for tasks, and its host runs none for it")
+        | Ok (reply, server, tasks), _ ->
+            served.server <- server;
+            let response =
+              match reply with
+              | Answer response -> Lwt.return response
+              | Wait ->
+                  let waiter, wakener = Lwt.wait () in
+                  served.waiting <- (key, wakener) :: served.waiting;
+                  Lwt.choose [ waiter; Lwt.map stopped (Job.ended served.job) ]
+            in
+            Option.iter (fun tasked -> List.iter (launched tasked) tasks) served.tasks;
+            settled ();
+            response)
 end

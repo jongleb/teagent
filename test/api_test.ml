@@ -372,6 +372,38 @@ let () =
            when whole = node Whole && again = tree && text = node Text ->
              None
          | _ -> Some "api: a recursive union of $defs is not typed once, cut to Raw, in its own scope");
+        (let maybe schema = any [ schema; typed "null" ] in
+         let components =
+           [ ("Place", place); ("Chain", maybe (record [ ("next", refers "#/components/schemas/Chain") ])) ]
+         in
+         let api =
+           bars ~components
+             (record
+                [
+                  ("place", maybe (refers "#/components/schemas/Place"));
+                  ("limit", maybe (typed "integer"));
+                  ("chain", refers "#/components/schemas/Chain");
+                  ("places", `Assoc [ ("type", `String "array"); ("items", maybe place) ]);
+                ])
+         in
+         let show rest = "Bars.show { body = { chain = Nothing, places = [], " ^ rest ^ " } } |> map .limit" in
+         answer := (function {|{"limit":3,"places":[]}|} -> {|{"places":[],"place":null,"limit":7}|} | _ -> "{}");
+         match
+           ( result api,
+             ran api (show "limit = Just 3, place = Nothing"),
+             importing api (show "limit = Nothing, place = Bars.Quiet") )
+         with
+         | ( Record
+               [
+                 { shape = Union { name = "Place"; _ }; presence = Optional; _ };
+                 { shape = Whole; presence = Optional; _ };
+                 { shape = Alias "Chain"; presence = Optional; _ };
+                 { shape = Listed Raw; presence = Required; _ };
+               ],
+             Ok (Ok (V_constr { constructor = { name = "Just"; _ }; arguments = [ V_number 7. ] })),
+             Error _ ) ->
+             None
+         | _ -> Some ("api: a union of one schema and null is not a Maybe; sent " ^ !heard));
         (let state = `Assoc [ ("type", `String "string"); ("enum", `List [ `String "open" ]) ] in
          match result (bars (record [ ("state", state) ])) with
          | Record [ { shape = Text; _ } ] -> None

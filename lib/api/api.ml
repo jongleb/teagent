@@ -138,6 +138,11 @@ let parsed ~name ~base ~token ~only document =
     in
     followed [] scopes schema
   in
+  let choices schema =
+    match (member "oneOf" schema, member "anyOf" schema) with
+    | Some (`List choices), None | None, Some (`List choices) -> choices
+    | _ -> []
+  in
   let alternatives scopes schema =
     let tag schema =
       match (member "const" schema, member "type" schema) with
@@ -159,11 +164,7 @@ let parsed ~name ~base ~token ~only document =
           | _, _, _ -> [ Option.map (fun tag -> (tag, Some (scopes, payload))) (tag head) ])
       | _, _, _, _ -> [ None ]
     in
-    let found =
-      match (member "oneOf" schema, member "anyOf" schema) with
-      | Some (`List choices), None | None, Some (`List choices) -> List.concat_map read choices
-      | _ -> []
-    in
+    let found = List.concat_map read (choices schema) in
     let tagged = List.filter_map Fun.id found in
     match List.compare_lengths found (List.sort_uniq String.compare (List.map fst tagged)) with
     | 0 -> tagged
@@ -214,7 +215,7 @@ let parsed ~name ~base ~token ~only document =
     let spot = { spot with scopes = opened spot.scopes schema } in
     match text (member "$ref" schema) with
     | Some pointer ->
-        Option.value ~default:Raw
+        Option.value ~default:(Raw, Required)
           (Option.bind (pointed spot.scopes schema) (fun (reference, _, _) ->
                match
                  ( List.find_opt (refers reference) spot.progress,
@@ -231,141 +232,150 @@ let parsed ~name ~base ~token ~only document =
                    in
                    let scopes, target = resolved spot.scopes schema in
                    let progress = reference :: spot.progress in
-                   let kept shape =
-                     known := (reference, shape) :: !known;
-                     shape
+                   let kept shape presence =
+                     known := (reference, (shape, presence)) :: !known;
+                     (shape, presence)
                    in
                    match (within "#/components/schemas/", within "#/$defs/") with
                    | Some component, _ ->
                        Option.map
                          (fun (_, alias) ->
                            match shaped { scopes; progress; owner = alias; called = Component alias } target with
-                           | Record _ as record ->
+                           | (Record _ as record), presence ->
                                aliases := !aliases @ [ (alias, record) ];
-                               kept (Alias alias)
-                           | Union _ as union -> kept union
+                               kept (Alias alias) presence
+                           | (Union _ as union), presence -> kept union presence
                            | other -> other)
                          (List.find_opt (fun ((key, _), _) -> String.equal key component) aliased)
                    | None, Some definition ->
                        let called = Hinted (definition, [ spot.owner ^ " " ^ definition ]) in
                        Some
                          (match shaped { scopes; progress; owner = definition; called } target with
-                         | Record _ as record -> (
+                         | (Record _ as record), presence -> (
                              match List.find_opt (fun (_, shape) -> shape = record) !aliases with
-                             | Some (alias, _) -> kept (Alias alias)
+                             | Some (alias, _) -> kept (Alias alias) presence
                              | None ->
                                  let alias = free !constructors called in
                                  aliases := !aliases @ [ (alias, record) ];
                                  constructors := alias :: !constructors;
-                                 kept (Alias alias))
-                         | Union _ as union -> kept union
+                                 kept (Alias alias) presence)
+                         | (Union _ as union), presence -> kept union presence
                          | other -> other)
                    | None, None -> Some (shaped { spot with scopes; progress } target)))
     | None -> (
-        let kinds =
-          match member "type" schema with
-          | Some (`String kind) -> [ kind ]
-          | Some (`List kinds) -> List.filter_map (function `String kind -> Some kind | _ -> None) kinds
-          | _ -> []
+        let absent, present =
+          List.partition (fun choice -> text (member "type" choice) = Some "null") (choices schema)
         in
-        match (member "allOf" schema, member "oneOf" schema, member "anyOf" schema) with
-        | Some (`List parts), _, _ ->
-            let spot = { spot with called = Hinted (spot.owner ^ " part", []) } in
-            let fields =
-              List.concat_map
-                (fun part ->
-                  match shaped spot part with
-                  | Record fields -> fields
-                  | Alias alias -> (
-                      match List.assoc_opt alias !aliases with Some (Record fields) -> fields | _ -> [])
-                  | _ -> [])
-                parts
-            in
-            Record
-              (List.fold_left
-                 (fun kept (field : field) ->
-                   match List.find_opt (fun (other : field) -> String.equal other.json field.json) kept with
-                   | Some _ -> kept
-                   | None -> kept @ [ field ])
-                 [] fields)
-        | _, Some _, _ | _, _, Some _ -> (
-            let carried =
-              List.map
-                (fun (tag, payload) ->
-                  ( tag,
-                    Option.fold ~none:Bare
-                      ~some:(fun (scopes, schemas) ->
-                        let called =
-                          match spot.called with
-                          | Component alias -> Hinted (alias ^ " " ^ tag, [])
-                          | Hinted (name, others) ->
-                              Hinted (name ^ " " ^ tag, List.map (fun other -> other ^ " " ^ tag) others)
-                        in
-                        Tuple (List.map (shaped { spot with scopes; called }) schemas))
-                      payload ))
-                (alternatives spot.scopes schema)
-            in
-            let same = function
-              | _, Union { variants = first, rest; _ } ->
-                  List.map (fun { tag; carries; _ } -> (tag, carries)) (first :: rest) = carried
-              | _, _ -> false
-            in
-            match List.find_opt same !aliases with
-            | Some (_, union) -> union
-            | None -> (
-                match
-                  List.map2
-                    (fun (tag, carries) constructor -> { constructor; tag; carries })
-                    carried
-                    (unused !constructors (List.map (fun (tag, _) -> named `Upper tag) carried))
-                with
-                | [] -> Raw
-                | first :: rest ->
-                    let name = free [] spot.called in
-                    let union = Union { name; variants = (first, rest) } in
-                    constructors := List.map (fun { constructor; _ } -> constructor) (first :: rest) @ !constructors;
-                    aliases := !aliases @ [ (name, union) ];
-                    union))
-        | _ -> (
-            match List.filter (fun kind -> not (String.equal kind "null")) kinds with
-            | [ "string" ] -> Text
-            | [ "integer" ] -> Whole
-            | [ "number" ] -> Fraction
-            | [ "boolean" ] -> Truth
-            | [ "array" ] ->
-                Listed (Option.fold ~none:Raw ~some:(shaped spot) (member "items" schema))
-            | [ "object" ] | [] -> (
-                match member "properties" schema with
-                | Some (`Assoc (_ :: _ as properties)) ->
-                    let required =
-                      match member "required" schema with
-                      | Some (`List keys) -> List.filter_map (function `String key -> Some key | _ -> None) keys
-                      | _ -> []
+        match (member "allOf" schema, absent, present) with
+        | None, _ :: _, [ inner ] -> (fst (shaped spot inner), Optional)
+        | _, _, _ -> (plain spot schema, Required))
+  and valued spot schema = match shaped spot schema with shape, Required -> shape | _, Optional -> Raw
+  and plain spot schema =
+    let kinds =
+      match member "type" schema with
+      | Some (`String kind) -> [ kind ]
+      | Some (`List kinds) -> List.filter_map (function `String kind -> Some kind | _ -> None) kinds
+      | _ -> []
+    in
+    match (member "allOf" schema, member "oneOf" schema, member "anyOf" schema) with
+    | Some (`List parts), _, _ ->
+        let spot = { spot with called = Hinted (spot.owner ^ " part", []) } in
+        let fields =
+          List.concat_map
+            (fun part ->
+              match valued spot part with
+              | Record fields -> fields
+              | Alias alias -> (
+                  match List.assoc_opt alias !aliases with Some (Record fields) -> fields | _ -> [])
+              | _ -> [])
+            parts
+        in
+        Record
+          (List.fold_left
+             (fun kept (field : field) ->
+               match List.find_opt (fun (other : field) -> String.equal other.json field.json) kept with
+               | Some _ -> kept
+               | None -> kept @ [ field ])
+             [] fields)
+    | _, Some _, _ | _, _, Some _ -> (
+        let carried =
+          List.map
+            (fun (tag, payload) ->
+              ( tag,
+                Option.fold ~none:Bare
+                  ~some:(fun (scopes, schemas) ->
+                    let called =
+                      match spot.called with
+                      | Component alias -> Hinted (alias ^ " " ^ tag, [])
+                      | Hinted (name, others) ->
+                          Hinted (name ^ " " ^ tag, List.map (fun other -> other ^ " " ^ tag) others)
                     in
-                    Record
-                      (List.map2
-                         (fun (key, property) elm ->
-                           let _, target = resolved spot.scopes property in
-                           let called = Hinted (key, [ spot.owner ^ " " ^ key ]) in
-                           {
-                             elm;
-                             json = key;
-                             shape = shaped { spot with called } property;
-                             presence =
-                               (match
-                                  ( List.mem key required,
-                                    member "nullable" target,
-                                    member "type" target )
-                                with
-                               | true, Some (`Bool true), _ -> Optional
-                               | true, _, Some (`List kinds) when List.mem (`String "null") kinds -> Optional
-                               | true, _, _ -> Required
-                               | false, _, _ -> Optional);
-                           })
-                         properties
-                         (distinct (List.map (fun (key, _) -> named `Lower key) properties)))
-                | _ -> Raw)
-            | _ -> Raw))
+                    Tuple (List.map (valued { spot with scopes; called }) schemas))
+                  payload ))
+            (alternatives spot.scopes schema)
+        in
+        let same = function
+          | _, Union { variants = first, rest; _ } ->
+              List.map (fun { tag; carries; _ } -> (tag, carries)) (first :: rest) = carried
+          | _, _ -> false
+        in
+        match List.find_opt same !aliases with
+        | Some (_, union) -> union
+        | None -> (
+            match
+              List.map2
+                (fun (tag, carries) constructor -> { constructor; tag; carries })
+                carried
+                (unused !constructors (List.map (fun (tag, _) -> named `Upper tag) carried))
+            with
+            | [] -> Raw
+            | first :: rest ->
+                let name = free [] spot.called in
+                let union = Union { name; variants = (first, rest) } in
+                constructors := List.map (fun { constructor; _ } -> constructor) (first :: rest) @ !constructors;
+                aliases := !aliases @ [ (name, union) ];
+                union))
+    | _ -> (
+        match List.filter (fun kind -> not (String.equal kind "null")) kinds with
+        | [ "string" ] -> Text
+        | [ "integer" ] -> Whole
+        | [ "number" ] -> Fraction
+        | [ "boolean" ] -> Truth
+        | [ "array" ] ->
+            Listed (Option.fold ~none:Raw ~some:(valued spot) (member "items" schema))
+        | [ "object" ] | [] -> (
+            match member "properties" schema with
+            | Some (`Assoc (_ :: _ as properties)) ->
+                let required =
+                  match member "required" schema with
+                  | Some (`List keys) -> List.filter_map (function `String key -> Some key | _ -> None) keys
+                  | _ -> []
+                in
+                Record
+                  (List.map2
+                     (fun (key, property) elm ->
+                       let _, target = resolved spot.scopes property in
+                       let called = Hinted (key, [ spot.owner ^ " " ^ key ]) in
+                       let shape, presence = shaped { spot with called } property in
+                       {
+                         elm;
+                         json = key;
+                         shape;
+                         presence =
+                           (match
+                              ( List.mem key required,
+                                member "nullable" target,
+                                member "type" target )
+                            with
+                           | true, Some (`Bool true), _ -> Optional
+                           | true, _, Some (`List kinds) when List.mem (`String "null") kinds -> Optional
+                           | true, _, _ -> presence
+                           | false, _, _ -> Optional);
+                       })
+                     properties
+                     (distinct (List.map (fun (key, _) -> named `Lower key) properties)))
+            | _ -> Raw)
+        | _ -> Raw)
   in
   let content spot message =
     Option.bind (member "content" message) (function
@@ -375,7 +385,7 @@ let parsed ~name ~base ~token ~only document =
                (fun (kind, _) ->
                  String.equal kind "application/json" || String.ends_with ~suffix:"+json" kind)
                types)
-            (fun (_, media) -> Option.map (shaped spot) (member "schema" media))
+            (fun (_, media) -> Option.map (valued spot) (member "schema" media))
       | _ -> None)
   in
   let operations =
@@ -403,18 +413,20 @@ let parsed ~name ~base ~token ~only document =
                               Option.bind (text (member "name" parameter)) (fun key ->
                                   Option.map
                                     (fun place ->
+                                      let shape, presence =
+                                        Option.fold ~none:(Raw, Required)
+                                          ~some:(shaped (spot scopes key [ identifier ^ " " ^ key ]))
+                                          (member "schema" parameter)
+                                      in
                                       ( key,
                                         place,
-                                        Option.fold ~none:Raw
-                                          ~some:(fun schema ->
-                                            match shaped (spot scopes key [ identifier ^ " " ^ key ]) schema with
-                                            | (Text | Whole | Fraction | Truth | Union _) as plain -> plain
-                                            | Listed ((Text | Whole | Fraction | Truth | Union _) as plain) ->
-                                                Listed plain
-                                            | _ -> Raw)
-                                          (member "schema" parameter),
+                                        (match shape with
+                                        | (Text | Whole | Fraction | Truth | Union _) as plain -> plain
+                                        | Listed ((Text | Whole | Fraction | Truth | Union _) as plain) -> Listed plain
+                                        | _ -> Raw),
                                         match (place, member "required" parameter) with
-                                        | Path, _ | Query, Some (`Bool true) -> Required
+                                        | Path, _ -> Required
+                                        | Query, Some (`Bool true) -> presence
                                         | Query, _ -> Optional ))
                                     (match text (member "in" parameter) with
                                     | Some "path" -> Some Path

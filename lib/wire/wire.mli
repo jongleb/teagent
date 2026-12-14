@@ -1,3 +1,5 @@
+(** A custom type is written as ["Name"] or [["Name", argument, ...]], a record as an object with its Elm field names. *)
+
 (** A step from a JSON node down to one of its children. *)
 type step =
   | Index of int  (** An element of an array. *)

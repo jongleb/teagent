@@ -8,7 +8,11 @@ type shape =
   | Listed of shape
   | Record of field list
   | Alias of string
+  | Union of union
 
+and union = { name : string; variants : variant * variant list }
+and variant = { constructor : string; tag : string; carries : payload }
+and payload = Bare | Tuple of shape list
 and field = { elm : string; json : string; shape : shape; presence : presence }
 and presence = Required | Optional
 
@@ -34,6 +38,19 @@ type t = {
   credential : credential;
   aliases : (string * shape) list;
   operations : operation list;
+}
+
+(** Where the name of a union found in the document comes from. *)
+type called =
+  | Component of string  (** The component it is, by its Elm name. *)
+  | Hinted of string * string list  (** What stands around it; the first name still free is taken. *)
+
+(** Where a schema stands in the document. *)
+type spot = {
+  scopes : Yojson.Safe.t list;  (** The nodes its references start from, the nearest first. *)
+  progress : (Yojson.Safe.t * string) list;  (** The references being read around it. *)
+  owner : string;  (** The operation or the named schema it is a part of. *)
+  called : called;
 }
 
 let member key = function `Assoc fields -> List.assoc_opt key fields | _ -> None
@@ -95,44 +112,155 @@ let method_name = function
   | Delete -> "DELETE"
 
 let parsed ~name ~base ~token ~only document =
-  let resolved schema =
-    let rec followed seen schema =
-      match text (member "$ref" schema) with
-      | Some pointer when String.starts_with ~prefix:"#/" pointer && not (List.mem pointer seen) ->
-          Option.fold ~none:schema ~some:(followed (pointer :: seen))
+  let opened scopes schema = Option.fold ~none:scopes ~some:(fun _ -> schema :: scopes) (member "$defs" schema) in
+  let pointed scopes schema =
+    let rec sought pointer = function
+      | [] -> None
+      | holder :: outer as scopes ->
+          Option.fold ~none:(sought pointer outer)
+            ~some:(fun target -> Some ((holder, pointer), scopes, target))
             (List.fold_left
                (fun found key -> Option.bind found (member key))
-               (Some document)
+               (Some holder)
                (List.filteri (fun index _ -> index > 0) (String.split_on_char '/' pointer)))
-      | Some _ | None -> schema
     in
-    followed [] schema
+    Option.bind (text (member "$ref" schema)) (fun pointer ->
+        match String.starts_with ~prefix:"#/" pointer with true -> sought pointer scopes | false -> None)
   in
-  let components = Option.value ~default:(`Assoc []) (Option.bind (member "components" document) (member "schemas")) in
-  let aliased =
-    match components with
-    | `Assoc entries ->
-        List.combine (List.map fst entries) (distinct (List.map (fun (key, _) -> named `Upper key) entries))
+  let refers (holder, pointer) (other, known) = other == holder && String.equal known pointer in
+  let resolved scopes schema =
+    let rec followed seen scopes schema =
+      let scopes = opened scopes schema in
+      match pointed scopes schema with
+      | Some (reference, scopes, target) when not (List.exists (refers reference) seen) ->
+          followed (reference :: seen) scopes target
+      | Some _ | None -> (scopes, schema)
+    in
+    followed [] scopes schema
+  in
+  let alternatives scopes schema =
+    let tag schema =
+      match (member "const" schema, member "type" schema) with
+      | Some (`String tag), (None | Some (`String "string")) -> Some tag
+      | _ -> None
+    in
+    let read choice =
+      let scopes, choice = resolved scopes choice in
+      match (tag choice, member "type" choice, member "enum" choice, member "prefixItems" choice) with
+      | Some tag, _, _, _ -> [ Some (tag, None) ]
+      | None, Some (`String "string"), Some (`List (_ :: _ as words)), _ ->
+          List.map (function `String word -> Some (word, None) | _ -> None) words
+      | None, Some (`String "array"), _, Some (`List (head :: payload)) -> (
+          let length = 1 + List.length payload in
+          match (member "items" choice, member "minItems" choice, member "maxItems" choice) with
+          | Some (`Assoc _ | `List _), _, _ -> [ None ]
+          | _, Some (`Int least), _ when least > length -> [ None ]
+          | _, _, Some (`Int most) when most < length -> [ None ]
+          | _, _, _ -> [ Option.map (fun tag -> (tag, Some (scopes, payload))) (tag head) ])
+      | _, _, _, _ -> [ None ]
+    in
+    let found =
+      match (member "oneOf" schema, member "anyOf" schema) with
+      | Some (`List choices), None | None, Some (`List choices) -> List.concat_map read choices
+      | _ -> []
+    in
+    let tagged = List.filter_map Fun.id found in
+    match List.compare_lengths found (List.sort_uniq String.compare (List.map fst tagged)) with
+    | 0 -> tagged
     | _ -> []
   in
-  let aliases = ref [] in
-  let rec shaped progress schema =
+  let aliased =
+    match Option.bind (member "components" document) (member "schemas") with
+    | Some (`Assoc entries) ->
+        List.combine entries (distinct (List.map (fun (key, _) -> named `Upper key) entries))
+    | _ -> []
+  in
+  let unused taken names =
+    let taken = List.sort_uniq String.compare taken in
+    List.filteri (fun index _ -> index >= List.length taken) (distinct (taken @ names))
+  in
+  let aliases = ref [] and known = ref [] in
+  let constructors =
+    ref
+      ([ "LT"; "EQ"; "GT" ]
+      @ List.filter_map
+          (fun ((_, schema), alias) ->
+            let scopes, schema = resolved [ document ] schema in
+            match
+              ( alternatives scopes schema,
+                List.filter_map
+                  (fun key -> member key schema)
+                  [ "properties"; "allOf"; "oneOf"; "anyOf" ] )
+            with
+            | [], _ :: _ -> Some alias
+            | _, _ -> None)
+          aliased)
+  in
+  let free taken called =
+    let name, others, components =
+      match called with
+      | Component alias ->
+          (alias, [], List.filter (fun other -> not (String.equal other alias)) (List.map snd aliased))
+      | Hinted (name, others) ->
+          (named `Upper name, List.map (named `Upper) others, List.map snd aliased)
+    in
+    let taken = taken @ components @ List.map fst !aliases in
+    Option.value ~default:name
+      (List.find_opt
+         (fun name -> not (List.mem name taken))
+         ((name :: others) @ unused taken [ name ]))
+  in
+  let rec shaped spot schema =
+    let spot = { spot with scopes = opened spot.scopes schema } in
     match text (member "$ref" schema) with
-    | Some pointer when String.starts_with ~prefix:"#/components/schemas/" pointer -> (
-        let component = String.sub pointer 21 (String.length pointer - 21) in
-        match (List.assoc_opt component aliased, List.find_opt (String.equal component) progress) with
-        | None, _ | _, Some _ -> Raw
-        | Some alias, None -> (
-            match List.assoc_opt alias !aliases with
-            | Some (Record _) -> Alias alias
-            | Some shape -> shape
-            | None -> (
-                match shaped (component :: progress) (resolved schema) with
-                | Record _ as record ->
-                    aliases := !aliases @ [ (alias, record) ];
-                    Alias alias
-                | other -> other)))
-    | Some _ -> shaped progress (resolved schema)
+    | Some pointer ->
+        Option.value ~default:Raw
+          (Option.bind (pointed spot.scopes schema) (fun (reference, _, _) ->
+               match
+                 ( List.find_opt (refers reference) spot.progress,
+                   List.find_opt (fun (other, _) -> refers reference other) !known )
+               with
+               | Some _, _ -> None
+               | None, Some (_, shape) -> Some shape
+               | None, None ->
+                   let within prefix =
+                     let length = String.length prefix in
+                     match String.starts_with ~prefix pointer with
+                     | true -> Some (String.sub pointer length (String.length pointer - length))
+                     | false -> None
+                   in
+                   let scopes, target = resolved spot.scopes schema in
+                   let progress = reference :: spot.progress in
+                   let kept shape =
+                     known := (reference, shape) :: !known;
+                     shape
+                   in
+                   match (within "#/components/schemas/", within "#/$defs/") with
+                   | Some component, _ ->
+                       Option.map
+                         (fun (_, alias) ->
+                           match shaped { scopes; progress; owner = alias; called = Component alias } target with
+                           | Record _ as record ->
+                               aliases := !aliases @ [ (alias, record) ];
+                               kept (Alias alias)
+                           | Union _ as union -> kept union
+                           | other -> other)
+                         (List.find_opt (fun ((key, _), _) -> String.equal key component) aliased)
+                   | None, Some definition ->
+                       let called = Hinted (definition, [ spot.owner ^ " " ^ definition ]) in
+                       Some
+                         (match shaped { scopes; progress; owner = definition; called } target with
+                         | Record _ as record -> (
+                             match List.find_opt (fun (_, shape) -> shape = record) !aliases with
+                             | Some (alias, _) -> kept (Alias alias)
+                             | None ->
+                                 let alias = free !constructors called in
+                                 aliases := !aliases @ [ (alias, record) ];
+                                 constructors := alias :: !constructors;
+                                 kept (Alias alias))
+                         | Union _ as union -> kept union
+                         | other -> other)
+                   | None, None -> Some (shaped { spot with scopes; progress } target)))
     | None -> (
         let kinds =
           match member "type" schema with
@@ -142,10 +270,11 @@ let parsed ~name ~base ~token ~only document =
         in
         match (member "allOf" schema, member "oneOf" schema, member "anyOf" schema) with
         | Some (`List parts), _, _ ->
+            let spot = { spot with called = Hinted (spot.owner ^ " part", []) } in
             let fields =
               List.concat_map
                 (fun part ->
-                  match shaped progress part with
+                  match shaped spot part with
                   | Record fields -> fields
                   | Alias alias -> (
                       match List.assoc_opt alias !aliases with Some (Record fields) -> fields | _ -> [])
@@ -159,7 +288,44 @@ let parsed ~name ~base ~token ~only document =
                    | Some _ -> kept
                    | None -> kept @ [ field ])
                  [] fields)
-        | _, Some _, _ | _, _, Some _ -> Raw
+        | _, Some _, _ | _, _, Some _ -> (
+            let carried =
+              List.map
+                (fun (tag, payload) ->
+                  ( tag,
+                    Option.fold ~none:Bare
+                      ~some:(fun (scopes, schemas) ->
+                        let called =
+                          match spot.called with
+                          | Component alias -> Hinted (alias ^ " " ^ tag, [])
+                          | Hinted (name, others) ->
+                              Hinted (name ^ " " ^ tag, List.map (fun other -> other ^ " " ^ tag) others)
+                        in
+                        Tuple (List.map (shaped { spot with scopes; called }) schemas))
+                      payload ))
+                (alternatives spot.scopes schema)
+            in
+            let same = function
+              | _, Union { variants = first, rest; _ } ->
+                  List.map (fun { tag; carries; _ } -> (tag, carries)) (first :: rest) = carried
+              | _, _ -> false
+            in
+            match List.find_opt same !aliases with
+            | Some (_, union) -> union
+            | None -> (
+                match
+                  List.map2
+                    (fun (tag, carries) constructor -> { constructor; tag; carries })
+                    carried
+                    (unused !constructors (List.map (fun (tag, _) -> named `Upper tag) carried))
+                with
+                | [] -> Raw
+                | first :: rest ->
+                    let name = free [] spot.called in
+                    let union = Union { name; variants = (first, rest) } in
+                    constructors := List.map (fun { constructor; _ } -> constructor) (first :: rest) @ !constructors;
+                    aliases := !aliases @ [ (name, union) ];
+                    union))
         | _ -> (
             match List.filter (fun kind -> not (String.equal kind "null")) kinds with
             | [ "string" ] -> Text
@@ -167,7 +333,7 @@ let parsed ~name ~base ~token ~only document =
             | [ "number" ] -> Fraction
             | [ "boolean" ] -> Truth
             | [ "array" ] ->
-                Listed (Option.fold ~none:Raw ~some:(shaped progress) (member "items" schema))
+                Listed (Option.fold ~none:Raw ~some:(shaped spot) (member "items" schema))
             | [ "object" ] | [] -> (
                 match member "properties" schema with
                 | Some (`Assoc (_ :: _ as properties)) ->
@@ -179,11 +345,12 @@ let parsed ~name ~base ~token ~only document =
                     Record
                       (List.map2
                          (fun (key, property) elm ->
-                           let target = resolved property in
+                           let _, target = resolved spot.scopes property in
+                           let called = Hinted (key, [ spot.owner ^ " " ^ key ]) in
                            {
                              elm;
                              json = key;
-                             shape = shaped progress property;
+                             shape = shaped { spot with called } property;
                              presence =
                                (match
                                   ( List.mem key required,
@@ -200,15 +367,15 @@ let parsed ~name ~base ~token ~only document =
                 | _ -> Raw)
             | _ -> Raw))
   in
-  let content shape =
-    Option.bind (member "content" shape) (function
+  let content spot message =
+    Option.bind (member "content" message) (function
       | `Assoc types ->
           Option.bind
             (List.find_opt
                (fun (kind, _) ->
                  String.equal kind "application/json" || String.ends_with ~suffix:"+json" kind)
                types)
-            (fun (_, media) -> Option.map (shaped []) (member "schema" media))
+            (fun (_, media) -> Option.map (shaped spot) (member "schema" media))
       | _ -> None)
   in
   let operations =
@@ -226,10 +393,13 @@ let parsed ~name ~base ~token ~only document =
                     match (only, List.find_opt (String.equal identifier) only) with
                     | _ :: _, None -> None
                     | [], _ | _ :: _, Some _ ->
+                        let spot scopes name others =
+                          { scopes; progress = []; owner = identifier; called = Hinted (name, others) }
+                        in
                         let parameters =
                           List.filter_map
                             (fun parameter ->
-                              let parameter = resolved parameter in
+                              let scopes, parameter = resolved [ document ] parameter in
                               Option.bind (text (member "name" parameter)) (fun key ->
                                   Option.map
                                     (fun place ->
@@ -237,9 +407,10 @@ let parsed ~name ~base ~token ~only document =
                                         place,
                                         Option.fold ~none:Raw
                                           ~some:(fun schema ->
-                                            match shaped [] schema with
-                                            | (Text | Whole | Fraction | Truth) as plain -> plain
-                                            | Listed ((Text | Whole | Fraction | Truth) as plain) -> Listed plain
+                                            match shaped (spot scopes key [ identifier ^ " " ^ key ]) schema with
+                                            | (Text | Whole | Fraction | Truth | Union _) as plain -> plain
+                                            | Listed ((Text | Whole | Fraction | Truth | Union _) as plain) ->
+                                                Listed plain
                                             | _ -> Raw)
                                           (member "schema" parameter),
                                         match (place, member "required" parameter) with
@@ -265,7 +436,8 @@ let parsed ~name ~base ~token ~only document =
                             [] parameters
                         in
                         let body =
-                          Option.bind (Option.map resolved (member "requestBody" operation)) (fun body ->
+                          Option.bind (member "requestBody" operation) (fun body ->
+                              let scopes, body = resolved [ document ] body in
                               Option.map
                                 (fun shape ->
                                   {
@@ -277,7 +449,7 @@ let parsed ~name ~base ~token ~only document =
                                       | Some (`Bool true) -> Required
                                       | _ -> Optional);
                                   })
-                                (content body))
+                                (content (spot scopes (identifier ^ " body") []) body))
                         in
                         let names =
                           distinct
@@ -304,7 +476,9 @@ let parsed ~name ~base ~token ~only document =
                               | Some (`Assoc responses) ->
                                   Option.fold ~none:Raw
                                     ~some:(fun (_, response) ->
-                                      Option.value ~default:Empty (content (resolved response)))
+                                      let scopes, response = resolved [ document ] response in
+                                      Option.value ~default:Empty
+                                        (content (spot scopes (identifier ^ " result") []) response))
                                     (List.find_opt
                                        (fun (code, _) -> String.length code = 3 && Char.equal code.[0] '2')
                                        (List.sort compare responses))
@@ -380,7 +554,7 @@ let rec typed shape =
   | Fraction -> "Float"
   | Truth -> "Bool"
   | Empty -> "()"
-  | Alias alias -> alias
+  | Alias name | Union { name; _ } -> name
   | Listed inner -> "List " ^ atom inner
   | Record [] -> "{}"
   | Record fields ->
@@ -408,15 +582,20 @@ let signature operation =
 
 let declaration api name =
   Option.map
-    (fun shape ->
-      "type alias " ^ name ^ " =\n    "
-      ^
-      match shape with
+    (function
+      | Union { variants = first, rest; _ } ->
+          "type " ^ name ^ "\n    = "
+          ^ String.concat "\n    | "
+              (List.map
+                 (fun { constructor; carries; _ } ->
+                   String.concat " "
+                     (constructor :: (match carries with Bare -> [] | Tuple shapes -> List.map atom shapes)))
+                 (first :: rest))
       | Record (_ :: _ as fields) ->
-          "{ "
+          "type alias " ^ name ^ " =\n    { "
           ^ String.concat "\n    , " (List.map (fun (field : field) -> field.elm ^ " : " ^ slot field) fields)
           ^ "\n    }"
-      | other -> typed other)
+      | other -> "type alias " ^ name ^ " =\n    " ^ typed other)
     (List.assoc_opt name api.aliases)
 
 let source api =
@@ -427,7 +606,9 @@ let source api =
        ^ String.concat ""
            (List.map
               (fun name -> "    , " ^ name ^ "\n")
-              (List.map fst api.aliases
+              (List.map
+                 (function name, Union _ -> name ^ "(..)" | name, _ -> name)
+                 api.aliases
               @ List.concat_map
                   (fun operation ->
                     match arguments operation with

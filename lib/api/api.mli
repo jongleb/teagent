@@ -11,6 +11,17 @@ type shape =
   | Listed of shape
   | Record of field list
   | Alias of string  (** A named record of the API, declared once in its module. *)
+  | Union of union
+
+(** Tagged alternatives: a custom type of the API, declared once in its module. *)
+and union = { name : string; variants : variant * variant list }
+
+(** One alternative: its name in the program, its tag in the JSON. *)
+and variant = { constructor : string; tag : string; carries : payload }
+
+and payload =
+  | Bare  (** The tag alone, as ["Quiet"]. *)
+  | Tuple of shape list  (** An array of the tag and these, as [["Cover", 20]]. *)
 
 (** One field of a record: its name in the program, its key in the JSON. *)
 and field = { elm : string; json : string; shape : shape; presence : presence }

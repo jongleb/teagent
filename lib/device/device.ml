@@ -227,7 +227,7 @@ let perform workspace ~name argument =
       with
       | None -> Lwt.return (Error (Value.V_string ("no driver answers the call " ^ name)))
       | Some (api, (operation : Api.operation)) ->
-          let error constructor arguments =
+          let built constructor arguments =
             Value.V_constr { constructor = { module_name = Api.name api; name = constructor }; arguments }
           in
           let maybe = function
@@ -255,7 +255,19 @@ let perform workspace ~name argument =
                            | Optional ->
                                Option.map (fun value -> (field.json, encoded field.shape value)) (maybe (plain value))))
                      fields)
+            | Union { variants = first, rest; _ }, V_constr { constructor = { name; _ }; arguments } ->
+                Option.fold ~none:`Null
+                  ~some:(fun (variant : Api.variant) ->
+                    match (variant.carries, arguments) with
+                    | Bare, [] -> `String variant.tag
+                    | Tuple shapes, _ when List.compare_lengths shapes arguments = 0 ->
+                        `List (`String variant.tag :: List.map2 encoded shapes arguments)
+                    | (Bare | Tuple _), _ -> `Null)
+                  (List.find_opt (fun (variant : Api.variant) -> String.equal variant.constructor name) (first :: rest))
             | _, _ -> `Null
+          in
+          let brief text =
+            match String.length text > 200 with true -> String.sub text 0 200 ^ "..." | false -> text
           in
           let rec decoded (shape : Api.shape) (json : Yojson.Safe.t) =
             match (shape, json) with
@@ -300,13 +312,26 @@ let perform workspace ~name argument =
                                    :: rest)
                                  (Result.map_error (fun reason -> field.json ^ ": " ^ reason) (decoded field.shape json))))
                      fields (Ok []))
+            | Union { name; variants = first, rest }, (`String tag | `List (`String tag :: _)) ->
+                Option.fold
+                  ~none:(Error ("the API sent the constructor " ^ brief tag ^ ", which " ^ name ^ " does not have"))
+                  ~some:(fun (variant : Api.variant) ->
+                    match (variant.carries, json) with
+                    | Bare, `String _ -> Ok (built variant.constructor [])
+                    | Tuple shapes, `List (_ :: items) when List.compare_lengths shapes items = 0 ->
+                        Result.map (built variant.constructor)
+                          (Result.map_error
+                             (fun reason -> tag ^ ": " ^ reason)
+                             (List.fold_right2
+                                (fun shape item rest ->
+                                  Result.bind (decoded shape item) (fun value -> Result.map (List.cons value) rest))
+                                shapes items (Ok [])))
+                    | (Bare | Tuple _), _ ->
+                        Error ("the API sent the constructor " ^ tag ^ " with other arguments than its description promised"))
+                  (List.find_opt (fun (variant : Api.variant) -> String.equal variant.tag tag) (first :: rest))
             | _, _ ->
-                let shown = Yojson.Safe.to_string json in
                 Error
-                  ("the API sent "
-                  ^ (match String.length shown > 200 with
-                    | true -> String.sub shown 0 200 ^ "..."
-                    | false -> shown)
+                  ("the API sent " ^ brief (Yojson.Safe.to_string json)
                   ^ " where its description promised another type")
           in
           let values =
@@ -369,11 +394,11 @@ let perform workspace ~name argument =
             (function
               | Error (`Unset variable) ->
                   Error
-                    (error "Unreachable"
+                    (built "Unreachable"
                        [ V_string ("the API needs " ^ variable ^ " set in teagent's environment, and it is not") ])
-              | Error (`Unreachable reason) -> Error (error "Unreachable" [ V_string reason ])
+              | Error (`Unreachable reason) -> Error (built "Unreachable" [ V_string reason ])
               | Ok ({ status; body } : Tools.fetched) when status < 200 || status > 299 ->
-                  Error (error "Failed" [ V_number (Float.of_int status); V_string body ])
+                  Error (built "Failed" [ V_number (Float.of_int status); V_string body ])
               | Ok { body; _ } -> (
                   match
                     match (operation.result, String.trim body) with
@@ -385,7 +410,7 @@ let perform workspace ~name argument =
                         | exception Yojson.Json_error reason -> Error ("the answer is not JSON: " ^ reason))
                   with
                   | Ok value -> Ok value
-                  | Error reason -> Error (error "Unexpected" [ V_string reason ])))
+                  | Error reason -> Error (built "Unexpected" [ V_string reason ])))
             (Tools.requested api operation.meth
                ~target:(path ^ match query with [] -> "" | _ :: _ -> "?" ^ String.concat "&" query)
                ~body:

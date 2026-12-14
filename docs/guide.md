@@ -401,7 +401,10 @@ schema before the program sees it: a field of the wrong type, or a required one 
 fails the call with `Unexpected` and says which. `Failed status body` is an answer outside 2xx,
 `Unreachable` a network failure or an unset token. A GET or HEAD is a request out, asked about
 when it carries content of the project; every other method is irreversible and asked about
-first. A value the document does not type, such as a `oneOf`, reaches the program as its JSON
+first. A `oneOf` or `anyOf` whose alternatives are all tagged, each a `const` or an array that
+starts with one, is a custom type: `Github.Cover { seconds = 20 }` goes out as
+`["Cover", {"seconds": 20}]`, and an answer with a constructor the type lacks is `Unexpected`.
+A value the document does not type, such as any other `oneOf`, reaches the program as its JSON
 text. An API with more than twenty calls is shown to the model as one line. `Catalog.search
 "create pull request"` returns the signatures and types of the calls that match, so a program
 can look them up; over MCP the `search` tool does the same.

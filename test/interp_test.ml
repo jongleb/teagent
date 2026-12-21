@@ -33,6 +33,36 @@ let () =
   let failures =
     List.filter_map Fun.id
       [
+        run "unsupported kernels" (fun () ->
+            let program = Interp.load ~budget:(Total 100) [] in
+            let check kernel arguments expected =
+              let closure : Value.closure =
+                {
+                  home = "Main";
+                  parameters = [ "value" ];
+                  scope = Value.Scope.empty;
+                  recursion = Anonymous;
+                  body =
+                    T_let
+                      {
+                        name = "result";
+                        bind = B_kernel { kernel; arguments };
+                        body = T_return (A_var "result");
+                      };
+                }
+              in
+              match Interp.apply program closure (V_string "clip") with
+              | Error (`Interp (Interp.Stuck reason)) when reason = expected -> true
+              | Ok _ | Error _ -> false
+            in
+            if
+              check (Language (Unary Debug_to_string)) [ A_var "value" ] "unsupported: Debug.toString"
+              && check (Language (Binary Debug_log)) [ A_string "x"; A_var "value" ] "unsupported: Debug.log"
+              && check (Language (Unary Debug_todo)) [ A_var "value" ] "unsupported: Debug.todo"
+              && check (Language (Unary String_length)) [ A_int 1 ]
+                   "a kernel with the wrong arguments: String.length"
+            then Ok None
+            else Ok (Some "unsupported kernels and invalid arguments need different diagnostics"));
         run "case in let" (fun () ->
             Result.bind
               (loaded

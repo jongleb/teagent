@@ -467,6 +467,76 @@ let module_name source =
       | Frontend.Impl.ModuleName name -> Some (Data.Located.unwrap name)
       | _ -> None))
 
+module Debug_uses = Canonicalization.Scope.Traversal (struct
+  open Canonicalization
+  module Resolve = Resolve_names
+
+  type 'a t = (Data.Region.t * Data.Name.t) list
+  type scope = Resolve.env
+
+  let return _ = []
+  let map uses ~f:_ = uses
+  let both left right = left @ right
+  let arrange = Fun.id
+
+  let bind_scope (env : scope) (binders : Scope.binders) inner =
+    let term_scope = env.term_scope in
+    let visible =
+      Scope.Binders.fold (fun name _ -> Resolve.Names.add name) binders.names term_scope.visible
+    in
+    inner { env with term_scope = { term_scope with visible } }
+
+  let reference env (written : Data.Name.t Data.Located.t) =
+    match Data.Name.base written.thing with
+    | "toString" | "log" | "todo" -> (
+        match Resolve.refers_to env Terms written.thing with
+        | Ok (Global { module_name = "Debug"; _ } as name) -> [ (written.region, name) ]
+        | Ok _ | Error _ -> [])
+    | _ -> []
+
+  let constructor _ _ = []
+  let type_reference _ _ = []
+end)
+
+(* Look at resolved source names so even references that optimization would discard are reported. *)
+let debug_reports files sources =
+  let mentions (file : Project.Elm_file.t) = Option.is_some (found "Debug" file.content) in
+  if not (List.exists mentions files) then []
+  else
+    let modules = List.map (fun file -> (file, Compiler.module_of file)) files in
+    let dependencies = Lazy.force Compiler.prelude_modules @ List.map snd modules in
+    List.concat_map
+      (fun (file, (module_ : Canonical.Module.t)) ->
+        if not (mentions file) then []
+        else
+          let env, _ = Canonicalization.Resolve_names.environment_of ~dependencies module_ in
+          List.concat_map
+            (fun declaration ->
+              Debug_uses.declaration env (Canonicalization.Scope.Arranged.declaration () declaration))
+            module_.top_declarations)
+      modules
+    |> List.sort (fun ((a : Data.Region.t), _) ((b : Data.Region.t), _) ->
+           match String.compare a.file b.file with
+           | 0 -> Int.compare a.start.offset b.start.offset
+           | order -> order)
+    |> List.map (fun (region, name) ->
+           {
+             Reporting.Report.title = "UNSUPPORTED DEBUG";
+             region;
+             suggestions = [];
+             message =
+               Reporting.Doc.stack
+                 [
+                   Reporting.Doc.words
+                     ("`" ^ Data.Name.to_string name ^ "` is unavailable in interpreted programs.");
+                   Reporting.Snippet.of_region (Reporting.Sources.source_of sources region) region;
+                 ];
+           })
+
+let compilation_reports files sources = function
+  | [] -> debug_reports files sources
+  | errors -> List.map (Reporting.Sources.report sources) errors
+
 let compile calls source =
   match found "Elm.Kernel" source with
   | Some _ ->
@@ -490,33 +560,32 @@ let compile calls source =
         | [] -> List.filter (fun (skill : Skill.t) -> List.mem skill.name names) installed
         | more -> reached (names @ List.map (fun (skill : Skill.t) -> skill.name) more)
       in
-      let outcome =
-        Compiler.compile_modules ~entry:(Some "Main")
-          (Project.Sources.of_list
-             (List.map
-                (fun (name, module_source) ->
-                  Project.Elm_file.of_path ~path:(name ^ ".elm") module_source)
-                (let names =
-                   Result.fold ~error:(fun _ -> [])
-                     ~ok:(fun impls ->
-                       List.map
-                         (fun (import : Frontend.Import_thing.t) -> Data.Located.unwrap import.name)
-                         (imported impls))
-                     (parsed source)
-                 in
-                 let skills = reached names in
-                 let wanted = names @ List.concat_map (fun (skill : Skill.t) -> skill.modules) skills in
-                 Calls.modules
-                   {
-                     calls with
-                     plugged = List.filter (fun device -> List.mem (named device) wanted) calls.plugged;
-                   }
-                   skills)
-             @ [
-                 Project.Elm_file.of_path ~path:"Policy.elm" Policy.source;
-                 Project.Elm_file.of_path ~path:"Main.elm" source;
-               ]))
+      let files =
+        List.map
+          (fun (name, module_source) ->
+            Project.Elm_file.of_path ~path:(name ^ ".elm") module_source)
+          (let names =
+             Result.fold ~error:(fun _ -> [])
+               ~ok:(fun impls ->
+                 List.map
+                   (fun (import : Frontend.Import_thing.t) -> Data.Located.unwrap import.name)
+                   (imported impls))
+               (parsed source)
+           in
+           let skills = reached names in
+           let wanted = names @ List.concat_map (fun (skill : Skill.t) -> skill.modules) skills in
+           Calls.modules
+             {
+               calls with
+               plugged = List.filter (fun device -> List.mem (named device) wanted) calls.plugged;
+             }
+             skills)
+        @ [
+            Project.Elm_file.of_path ~path:"Policy.elm" Policy.source;
+            Project.Elm_file.of_path ~path:"Main.elm" source;
+          ]
       in
+      let outcome = Compiler.compile_modules ~entry:(Some "Main") (Project.Sources.of_list files) in
       let sources = Reporting.Sources.of_list outcome.sources in
       let refused reports =
         let hinted text =
@@ -574,11 +643,6 @@ let compile calls source =
                     ^ "` is a reserved word in Elm, so it cannot name a variable or a field; pick \
                        another name." ))
                 [ "port"; "type"; "module"; "import"; "exposing"; "as"; "where"; "alias"; "effect" ]
-            @ [
-                ( [ "I cannot find a `Debug." ],
-                  "There is no Debug module: to stop on purpose, `fail` with a value; to see a \
-                   value, return it from main." );
-              ]
           in
           let errors =
             List.sort_uniq String.compare
@@ -615,14 +679,13 @@ let compile calls source =
                 reports))
       in
       match
-        ( outcome.errors,
+        ( compilation_reports files sources outcome.errors,
           List.concat_map
             (fun (linked : Dartea.Compiler.linkable) -> linked.warnings)
             outcome.modules,
           outcome.entry )
       with
-      | (_ :: _ as errors), _, _ ->
-          refused (List.map (Reporting.Sources.report sources) errors)
+      | (_ :: _ as reports), _, _ -> refused reports
       | [], (_ :: _ as warnings), _ ->
           refused (List.map (Reporting.Sources.warning sources) warnings)
       | [], [], None ->
@@ -710,25 +773,19 @@ let compile_modules calls sources ~entries =
         in
         grown (List.sort_uniq String.compare (List.concat_map (fun (_, source) -> imports source) sources))
       in
-      let outcome =
-        Compiler.compile_modules ~entry:None
-          (Project.Sources.of_list
-             (List.map
-                (fun (name, source) -> Project.Elm_file.of_path ~path:(name ^ ".elm") source)
-                (Calls.modules
-                   { calls with plugged = List.filter (fun device -> List.mem (named device) wanted) calls.plugged }
-                   (List.filter (fun (skill : Skill.t) -> List.mem skill.name wanted) installed)
-                @ (("Live", Agent.live) :: ("Canvas", Agent.canvas) :: ("Scheme", Agent.scheme) :: sources))))
+      let files =
+        List.map
+          (fun (name, source) -> Project.Elm_file.of_path ~path:(name ^ ".elm") source)
+          (Calls.modules
+             { calls with plugged = List.filter (fun device -> List.mem (named device) wanted) calls.plugged }
+             (List.filter (fun (skill : Skill.t) -> List.mem skill.name wanted) installed)
+          @ (("Live", Agent.live) :: ("Canvas", Agent.canvas) :: ("Scheme", Agent.scheme) :: sources))
       in
-      match outcome.errors with
-      | _ :: _ as errors ->
-          let sources = Reporting.Sources.of_list outcome.sources in
-          Error
-            (String.concat "\n\n"
-               (List.map
-                  (fun error ->
-                    Reporting.Report.to_string ~colours:false (Reporting.Sources.report sources error))
-                  errors))
+      let outcome = Compiler.compile_modules ~entry:None (Project.Sources.of_list files) in
+      let sources = Reporting.Sources.of_list outcome.sources in
+      match compilation_reports files sources outcome.errors with
+      | _ :: _ as reports ->
+          Error (String.concat "\n\n" (List.map (Reporting.Report.to_string ~colours:false) reports))
       | [] -> (
           let modules =
             linked

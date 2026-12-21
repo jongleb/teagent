@@ -2,7 +2,7 @@
 type error =
   | Budget_exhausted  (** The program took more steps than it was given; copying 8 items or 64 bytes is one. *)
   | Crashed of string  (** The program itself failed, as [modBy 0] does. *)
-  | Stuck of string  (** The IR does not fit its values: a pipeline bug, never a program bug. *)
+  | Stuck of string  (** Unsupported IR or values that do not fit the IR indicate a pipeline bug. *)
   | Too_large of string  (** It made more text than its space, or handed out a value larger than it. *)
 
 (** How many steps a loaded program may take. *)

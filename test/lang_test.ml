@@ -59,6 +59,67 @@ let () =
   let header =
     "module Main exposing (main)\n\nimport Agent exposing (..)\n\n\n"
   in
+  let debug =
+    let reports expected result =
+      match result with
+      | Error report ->
+          let diagnostic = Str.regexp "-- UNSUPPORTED DEBUG.*\n\n`\\(Debug\\.[a-zA-Z]+\\)`" in
+          let rec names from =
+            match Str.search_forward diagnostic report from with
+            | index ->
+                let name = Str.matched_group 1 report in
+                name :: names (index + 1)
+            | exception Not_found -> []
+          in
+          if names 0 = expected then [] else [ "unexpected Debug diagnostics\n" ^ report ]
+      | Ok _ -> [ "Debug compiled for the interpreter" ]
+    in
+    reports [ "Debug.toString"; "Debug.toString" ]
+      (Lang.compile Lang.Calls.all
+         (header ^ {|type ClipId = ClipId String
+
+main : Task Never (List String)
+main =
+    succeed [ Debug.toString (ClipId "clip-1"), Debug.toString { a = 1 } ]
+|}))
+    @ reports [ "Debug.todo"; "Debug.log" ]
+        (Lang.compile_modules Lang.Calls.pure
+           [
+             ("Widget", {|module Widget exposing (view)
+
+import Helper
+
+view : Bool -> String
+view hasClip =
+    if hasClip then Helper.describe "clip-1" else ""
+|});
+             ("Helper", {|module Helper exposing (describe)
+
+import Debug as Trace exposing (log)
+
+unused : String
+unused =
+    Trace.todo "later"
+
+describe : String -> String
+describe clip =
+    log "clip" clip
+|});
+           ]
+           ~entries:[ { module_name = "Widget"; name = "view" } ])
+    @ (match Lang.compile Lang.Calls.all
+               (header ^ {|import Debug exposing (log)
+
+main : Task Never String
+main =
+    let
+        log text = text
+    in
+    log "Debug.todo" |> succeed -- Debug.toString
+|}) with
+       | Ok _ -> []
+       | Error report -> [ "a local name or a string was mistaken for Debug\n" ^ report ])
+  in
   let hinted =
     List.filter_map
       (fun (hint, source) ->
@@ -159,7 +220,7 @@ let () =
     | _, _, Error report, _ -> [ "a call the OS left out was not refused with a hint\n" ^ report ]
     | _ -> [ "the Agent module of a narrowed OS is wrong" ]
   in
-  match accepted @ rejected @ hinted @ piped @ narrowed with
+  match accepted @ rejected @ debug @ hinted @ piped @ narrowed with
   | [] -> ()
   | failures ->
       prerr_endline (String.concat "\n\n" failures);

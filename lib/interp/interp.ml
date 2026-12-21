@@ -706,6 +706,8 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
           V_number
             (Float.of_int
                (Float.to_int (uint32 number) lsr (Float.to_int (uint32 offset) land 31)))
+      | (Unary (Debug_to_string | Debug_todo) | Binary Debug_log), _ ->
+          stuck ("unsupported: " ^ Data.Name.to_string (Data.Kernel.origin language))
       | (Nullary _ | Unary _ | Binary _), _ ->
           stuck
             ("a kernel with the wrong arguments: "
@@ -1009,7 +1011,7 @@ and bind program ~home scope (bound : Ir.Ast.bind) : Value.t =
               ("an agent kernel with the wrong arguments: "
               ^ Data.Name.to_string name)
         | None, _ ->
-            stuck ("an unknown platform kernel " ^ Data.Name.to_string name))))
+            stuck ("unsupported: " ^ Data.Name.to_string name))))
   | B_closure { parameters = []; captures = _; body } ->
       term program ~home scope Value.Scope.empty body
   | B_closure { parameters; captures = _; body } ->

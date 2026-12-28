@@ -184,12 +184,14 @@ let searched apis query =
                 (fun (_, api, (operation : Api.operation)) ->
                   "-- " ^ Api.method_name operation.meth ^ " " ^ operation.path
                   ^ (match operation.summary with "" -> "" | summary -> ": " ^ summary)
-                  ^ "\n" ^ Api.name api ^ "." ^ Api.signature operation)
+                  ^ String.concat ""
+                      (List.map
+                         (fun line -> "\n" ^ Api.name api ^ "." ^ line)
+                         (String.split_on_char '\n' (Api.signature operation))))
                 found
              @ List.map (fun (module_name, declaration) -> "-- in " ^ module_name ^ "\n" ^ declaration) types)
           ^ "\n\nA call with options takes a record of them as its last argument; start from \
-             the value named after the call with Options at the end, which sets every option \
-             to Nothing.")
+             the value listed under the call, which sets every option to Nothing.")
 
 let fetched ~hosts ~name argument =
   let fetched request url =

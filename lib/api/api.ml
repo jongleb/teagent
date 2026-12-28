@@ -22,6 +22,7 @@ type parameter = { field : field; place : place }
 
 type operation = {
   key : string;
+  defaults : string option;
   meth : meth;
   path : string;
   parameters : parameter list;
@@ -56,53 +57,6 @@ type spot = {
 let member key = function `Assoc fields -> List.assoc_opt key fields | _ -> None
 let text = function Some (`String value) -> Some value | _ -> None
 
-let named case raw =
-  let pieces =
-    List.filter
-      (fun piece -> String.length piece > 0)
-      (String.split_on_char ' '
-         (String.map (function ('a' .. 'z' | 'A' .. 'Z' | '0' .. '9') as kept -> kept | _ -> ' ') raw))
-  in
-  let joined =
-    String.concat ""
-      (List.mapi
-         (fun index piece ->
-           match (index, case) with
-           | 0, `Lower -> String.uncapitalize_ascii piece
-           | _ -> String.capitalize_ascii piece)
-         pieces)
-  in
-  let started =
-    match String.to_seq joined () with
-    | Seq.Nil -> ( match case with `Lower -> "value" | `Upper -> "Value")
-    | Seq.Cons ('0' .. '9', _) -> ( match case with `Lower -> "n" | `Upper -> "N") ^ joined
-    | Seq.Cons _ -> joined
-  in
-  let reserved =
-    match case with
-    | `Lower ->
-        [ "type"; "port"; "module"; "import"; "exposing"; "as"; "where"; "alias"; "effect"; "case";
-          "of"; "let"; "in"; "if"; "then"; "else"; "infix"; "arguments" ]
-    | `Upper ->
-        [ "List"; "Maybe"; "String"; "Int"; "Float"; "Bool"; "Char"; "Result"; "Task"; "Never";
-          "Order"; "ApiErr"; "Dict"; "Set"; "Array"; "Ok"; "Err"; "Just"; "Nothing"; "True"; "False";
-          "Declined"; "Unreachable"; "Failed"; "Unexpected" ]
-  in
-  match List.mem started reserved with true -> started ^ "_" | false -> started
-
-let distinct names =
-  List.rev
-    (fst
-       (List.fold_left
-          (fun (kept, seen) name ->
-            let rec free count =
-              let candidate = match count with 1 -> name | _ -> name ^ string_of_int count in
-              match List.mem candidate seen with true -> free (count + 1) | false -> candidate
-            in
-            let chosen = free 1 in
-            (chosen :: kept, chosen :: seen))
-          ([], []) names))
-
 let method_name = function
   | Get -> "GET"
   | Head -> "HEAD"
@@ -110,6 +64,12 @@ let method_name = function
   | Put -> "PUT"
   | Patch -> "PATCH"
   | Delete -> "DELETE"
+
+let arguments operation =
+  List.partition
+    (fun (field : field) -> match field.presence with Required -> true | Optional -> false)
+    (List.map (fun (parameter : parameter) -> parameter.field) operation.parameters
+    @ Option.to_list operation.body)
 
 let parsed ~name ~base ~token ~only document =
   let opened scopes schema = Option.fold ~none:scopes ~some:(fun _ -> schema :: scopes) (member "$defs" schema) in
@@ -173,12 +133,8 @@ let parsed ~name ~base ~token ~only document =
   let aliased =
     match Option.bind (member "components" document) (member "schemas") with
     | Some (`Assoc entries) ->
-        List.combine entries (distinct (List.map (fun (key, _) -> named `Upper key) entries))
+        List.combine entries (Elm.distinct ~taken:[] (List.map (fun (key, _) -> Elm.named `Upper key) entries))
     | _ -> []
-  in
-  let unused taken names =
-    let taken = List.sort_uniq String.compare taken in
-    List.filteri (fun index _ -> index >= List.length taken) (distinct (taken @ names))
   in
   let aliases = ref [] and known = ref [] in
   let constructors =
@@ -203,13 +159,11 @@ let parsed ~name ~base ~token ~only document =
       | Component alias ->
           (alias, [], List.filter (fun other -> not (String.equal other alias)) (List.map snd aliased))
       | Hinted (name, others) ->
-          (named `Upper name, List.map (named `Upper) others, List.map snd aliased)
+          (Elm.named `Upper name, List.map (Elm.named `Upper) others, List.map snd aliased)
     in
     let taken = taken @ components @ List.map fst !aliases in
-    Option.value ~default:name
-      (List.find_opt
-         (fun name -> not (List.mem name taken))
-         ((name :: others) @ unused taken [ name ]))
+    Option.value ~default:(Elm.free ~taken name)
+      (List.find_opt (fun name -> not (List.mem name taken)) (name :: others))
   in
   let rec shaped spot schema =
     let spot = { spot with scopes = opened spot.scopes schema } in
@@ -326,7 +280,7 @@ let parsed ~name ~base ~token ~only document =
               List.map2
                 (fun (tag, carries) constructor -> { constructor; tag; carries })
                 carried
-                (unused !constructors (List.map (fun (tag, _) -> named `Upper tag) carried))
+                (Elm.distinct ~taken:!constructors (List.map (fun (tag, _) -> Elm.named `Upper tag) carried))
             with
             | [] -> Raw
             | first :: rest ->
@@ -373,7 +327,7 @@ let parsed ~name ~base ~token ~only document =
                            | false, _, _ -> Optional);
                        })
                      properties
-                     (distinct (List.map (fun (key, _) -> named `Lower key) properties)))
+                     (Elm.distinct ~taken:[] (List.map (fun (key, _) -> Elm.named `Lower key) properties)))
             | _ -> Raw)
         | _ -> Raw)
   in
@@ -464,13 +418,14 @@ let parsed ~name ~base ~token ~only document =
                                 (content (spot scopes (identifier ^ " body") []) body))
                         in
                         let names =
-                          distinct
-                            (List.map (fun (key, _, _, _) -> named `Lower key) parameters
+                          Elm.distinct ~taken:[]
+                            (List.map (fun (key, _, _, _) -> Elm.named `Lower key) parameters
                             @ Option.fold ~none:[] ~some:(fun (field : field) -> [ field.elm ]) body)
                         in
                         Some
                           {
-                            key = named `Lower identifier;
+                            key = Elm.named `Lower identifier;
+                            defaults = None;
                             meth;
                             path;
                             parameters =
@@ -505,8 +460,17 @@ let parsed ~name ~base ~token ~only document =
     | _ -> []
   in
   let operations =
-    List.map2 (fun operation key -> { operation with key }) operations
-      (distinct (List.map (fun operation -> operation.key) operations))
+    let keys = Elm.distinct ~taken:[] (List.map (fun operation -> operation.key) operations) in
+    let keyed = List.map2 (fun operation key -> { operation with key }) operations keys in
+    let optioned =
+      List.filter_map
+        (fun operation -> match arguments operation with _, [] -> None | _, _ :: _ -> Some operation.key)
+        keyed
+    in
+    let defaults =
+      List.combine optioned (Elm.distinct ~taken:keys (List.map (fun key -> key ^ "Options") optioned))
+    in
+    List.map (fun operation -> { operation with defaults = List.assoc_opt operation.key defaults }) keyed
   in
   let server =
     Option.bind (member "servers" document) (function
@@ -516,7 +480,7 @@ let parsed ~name ~base ~token ~only document =
   match (operations, Option.fold ~none:server ~some:Option.some base) with
   | _, _
     when Option.is_some (List.find_opt (String.equal name) [ "Main"; "Agent"; "Policy"; "Fetch"; "Model"; "Catalog" ])
-         || not (String.equal (named `Upper name) name) ->
+         || not (String.equal (Elm.named `Upper name) name) ->
       Error ("an API is named like an Elm module of its own, such as Github; " ^ name ^ " cannot be one")
   | [], _ -> Error "it has no operation teagent can call (or none of those listed in operations)"
   | _, None -> Error "it names no server: give base, such as https://api.example.com"
@@ -559,97 +523,97 @@ let operations api = api.operations
 let operation api key = List.find_opt (fun operation -> String.equal operation.key key) api.operations
 let alias api name = Option.value ~default:Raw (List.assoc_opt name api.aliases)
 
-let rec typed shape =
-  match shape with
-  | Text | Raw -> "String"
-  | Whole -> "Int"
-  | Fraction -> "Float"
-  | Truth -> "Bool"
-  | Empty -> "()"
-  | Alias name | Union { name; _ } -> name
-  | Listed inner -> "List " ^ atom inner
-  | Record [] -> "{}"
+let rec typed : shape -> Elm.typ = function
+  | Text | Raw -> Applied ("String", [])
+  | Whole -> Applied ("Int", [])
+  | Fraction -> Applied ("Float", [])
+  | Truth -> Applied ("Bool", [])
+  | Empty -> Unit
+  | Alias name | Union { name; _ } -> Applied (name, [])
+  | Listed inner -> Applied ("List", [ typed inner ])
   | Record fields ->
-      "{ "
-      ^ String.concat ", " (List.map (fun (field : field) -> field.elm ^ " : " ^ slot field) fields)
-      ^ " }"
+      Fields
+        (List.map
+           (fun (field : field) ->
+             ( field.elm,
+               match field.presence with
+               | Required -> typed field.shape
+               | Optional -> Elm.Applied ("Maybe", [ typed field.shape ]) ))
+           fields)
 
-and atom shape = match shape with Listed _ -> "(" ^ typed shape ^ ")" | _ -> typed shape
-and slot (field : field) = match field.presence with Required -> typed field.shape | Optional -> "Maybe " ^ atom field.shape
-
-let arguments operation =
-  List.partition
-    (fun (field : field) -> match field.presence with Required -> true | Optional -> false)
-    (List.map (fun (parameter : parameter) -> parameter.field) operation.parameters
-    @ Option.to_list operation.body)
+let called operation =
+  let required, optional = arguments operation in
+  List.fold_right
+    (fun fields result -> match fields with [] -> result | _ :: _ -> Elm.Arrow (typed (Record fields), result))
+    [ required; optional ]
+    (Elm.Applied ("Task", [ Applied ("ApiErr", []); typed operation.result ]))
 
 let signature operation =
-  let required, optional = arguments operation in
-  operation.key ^ " : "
-  ^ String.concat ""
-      (List.map
-         (fun fields -> typed (Record fields) ^ " -> ")
-         (List.filter (fun fields -> not (List.is_empty fields)) [ required; optional ]))
-  ^ "Task ApiErr " ^ atom operation.result
+  String.concat "\n"
+    (Elm.annotated operation.key (called operation)
+    :: Option.fold ~none:[]
+         ~some:(fun defaults -> [ Elm.annotated defaults (typed (Record (snd (arguments operation)))) ])
+         operation.defaults)
+
+let declared (name, shape) =
+  match shape with
+  | Union { variants = first, rest; _ } ->
+      let variant { constructor; carries; _ } =
+        (constructor, match carries with Bare -> [] | Tuple shapes -> List.map typed shapes)
+      in
+      Elm.Custom { name; variants = (variant first, List.map variant rest) }
+  | shape -> Elm.Alias { name; typ = typed shape }
 
 let declaration api name =
-  Option.map
-    (function
-      | Union { variants = first, rest; _ } ->
-          "type " ^ name ^ "\n    = "
-          ^ String.concat "\n    | "
-              (List.map
-                 (fun { constructor; carries; _ } ->
-                   String.concat " "
-                     (constructor :: (match carries with Bare -> [] | Tuple shapes -> List.map atom shapes)))
-                 (first :: rest))
-      | Record (_ :: _ as fields) ->
-          "type alias " ^ name ^ " =\n    { "
-          ^ String.concat "\n    , " (List.map (fun (field : field) -> field.elm ^ " : " ^ slot field) fields)
-          ^ "\n    }"
-      | other -> "type alias " ^ name ^ " =\n    " ^ typed other)
-    (List.assoc_opt name api.aliases)
+  Option.map (fun shape -> Elm.declared (declared (name, shape))) (List.assoc_opt name api.aliases)
 
 let source api =
-  let options operation = operation.key ^ "Options" in
-  String.concat "\n\n\n"
-    ([
-       "module " ^ api.name ^ " exposing\n    ( ApiErr(..)\n"
-       ^ String.concat ""
-           (List.map
-              (fun name -> "    , " ^ name ^ "\n")
-              (List.map
-                 (function name, Union _ -> name ^ "(..)" | name, _ -> name)
-                 api.aliases
-              @ List.concat_map
-                  (fun operation ->
-                    match arguments operation with
-                    | _, [] -> [ operation.key ]
-                    | _, _ :: _ -> [ operation.key; options operation ])
-                  api.operations))
-       ^ "    )\n\nimport Agent exposing (Task)";
-       "type ApiErr\n    = Declined String\n    | Unreachable String\n    | Failed Int String\n    | Unexpected String";
-     ]
-    @ List.filter_map (fun (name, _) -> declaration api name) api.aliases
-    @ List.concat_map
-        (fun operation ->
-          let required, optional = arguments operation in
-          let call = "Elm.Kernel.Agent.call \"api." ^ api.name ^ "." ^ operation.key ^ "\"" in
-          (signature operation ^ "\n" ^ operation.key
-          ^
-          match (required, optional) with
-          | [], [] -> " =\n    " ^ call ^ " { options = {}, required = {} }"
-          | _ :: _, [] -> " required =\n    " ^ call ^ " { options = {}, required = required }"
-          | [], _ :: _ -> " options =\n    " ^ call ^ " { options = options, required = {} }"
-          | _ :: _, _ :: _ -> " required options =\n    " ^ call ^ " { options = options, required = required }")
-          ::
-          (match optional with
-          | [] -> []
-          | _ :: _ ->
-              [
-                options operation ^ " : " ^ typed (Record optional) ^ "\n" ^ options operation ^ " =\n    { "
-                ^ String.concat "\n    , " (List.map (fun (field : field) -> field.elm ^ " = Nothing") optional)
-                ^ "\n    }";
-              ]))
-        api.operations)
-  ^ "\n"
+  let text = Elm.Applied ("String", []) in
+  let given name = function [] -> ([], Elm.Record []) | _ :: _ -> ([ name ], Elm.Name name) in
+  Elm.printed
+    {
+      name = api.name;
+      imports = [ { from = "Agent"; exposed = ("Task", []) } ];
+      declarations =
+        ( Custom
+            {
+              name = "ApiErr";
+              variants =
+                ( ("Declined", [ text ]),
+                  [
+                    ("Unreachable", [ text ]);
+                    ("Failed", [ Applied ("Int", []); text ]);
+                    ("Unexpected", [ text ]);
+                  ] );
+            },
+          List.map declared api.aliases
+          @ List.concat_map
+              (fun operation ->
+                let required, optional = arguments operation in
+                let first, demanded = given "required" required and last, chosen = given "options" optional in
+                Elm.Value
+                  {
+                    name = operation.key;
+                    typ = called operation;
+                    parameters = first @ last;
+                    body =
+                      Call
+                        {
+                          name = "api." ^ api.name ^ "." ^ operation.key;
+                          argument = Record [ ("options", chosen); ("required", demanded) ];
+                        };
+                  }
+                :: Option.fold ~none:[]
+                     ~some:(fun name ->
+                       [
+                         Elm.Value
+                           {
+                             name;
+                             typ = typed (Record optional);
+                             parameters = [];
+                             body = Record (List.map (fun (field : field) -> (field.elm, Elm.Name "Nothing")) optional);
+                           };
+                       ])
+                     operation.defaults)
+              api.operations );
+    }

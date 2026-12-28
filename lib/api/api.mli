@@ -38,8 +38,9 @@ type place = Path | Query
 type parameter = { field : field; place : place }
 
 (** One call of the API: a function of its module. *)
-type operation = {
+type operation = private {
   key : string;  (** The function's name, and the last part of its call's name. *)
+  defaults : string option;  (** The value that sets every option to [Nothing], when it has options. *)
   meth : meth;
   path : string;  (** The path template, such as [/repos/{owner}/{repo}/issues]. *)
   parameters : parameter list;

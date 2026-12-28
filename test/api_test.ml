@@ -275,9 +275,157 @@ let () =
       let stays choices = match result (bars (any choices)) with Raw -> true | _ -> false in
       let choices = List.map word tags in
       stays (choices @ [ spoiling ]) && stays (spoiling :: choices) && stays (choices @ choices));
+  let every api =
+    let rec sample (shape : Api.shape) =
+      match shape with
+      | Text | Raw -> "\"\""
+      | Whole | Fraction -> "1"
+      | Truth -> "True"
+      | Empty -> "()"
+      | Listed inner -> "[ " ^ sample inner ^ " ]"
+      | Alias name -> sample (Api.alias api name)
+      | Union { variants = { constructor; carries; _ }, _; _ } ->
+          let carried = match carries with Bare -> [] | Tuple shapes -> List.map sample shapes in
+          "(" ^ String.concat " " (("Bars." ^ constructor) :: carried) ^ ")"
+      | Record fields -> given fields
+    and given fields =
+      "{ "
+      ^ String.concat ", "
+          (List.map
+             (fun (field : Api.field) ->
+               field.elm ^ " = "
+               ^ match field.presence with Required -> sample field.shape | Optional -> "Just " ^ sample field.shape)
+             fields)
+      ^ " }"
+    in
+    String.concat ""
+      (List.map
+         (fun (operation : Api.operation) ->
+           let required, optional =
+             List.partition
+               (fun (field : Api.field) -> match field.presence with Required -> true | Optional -> false)
+               (List.map (fun (parameter : Api.parameter) -> parameter.field) operation.parameters
+               @ Option.to_list operation.body)
+           in
+           let call options =
+             "Bars." ^ operation.key ^ (match required with [] -> "" | _ :: _ -> " " ^ given required) ^ options
+             ^ " |> map (\\_ -> \"\")"
+           in
+           String.concat ""
+             (List.map
+                (fun call -> "\n        |> andThen (\\_ -> " ^ call ^ ")")
+                (match operation.defaults with
+                | None -> [ call "" ]
+                | Some defaults -> [ call (" Bars." ^ defaults); call (" " ^ given optional) ])))
+         (Api.operations api))
+  in
+  let offering ?(components = []) operations =
+    Result.get_ok
+      (Api.parsed ~name:"Bars" ~base:(Some "http://bars") ~token:None ~only:[]
+         (`Assoc
+           [
+             ("components", `Assoc [ ("schemas", `Assoc components) ]);
+             ( "paths",
+               `Assoc
+                 (List.mapi
+                    (fun index (identifier, parameters, body, schema) ->
+                      let content schema = ("content", `Assoc [ ("application/json", `Assoc [ ("schema", schema) ]) ]) in
+                      ( "/" ^ string_of_int index,
+                        `Assoc
+                          [
+                            ( "post",
+                              `Assoc
+                                (Option.fold ~none:[]
+                                   ~some:(fun schema -> [ ("requestBody", `Assoc [ content schema ]) ])
+                                   body
+                                @ [
+                                    ("operationId", `String identifier);
+                                    ( "parameters",
+                                      `List
+                                        (List.map
+                                           (fun (name, required) ->
+                                             `Assoc
+                                               [
+                                                 ("name", `String name);
+                                                 ("in", `String "query");
+                                                 ("required", `Bool required);
+                                                 ("schema", typed "string");
+                                               ])
+                                           parameters) );
+                                    ("responses", `Assoc [ ("200", `Assoc [ content schema ]) ]);
+                                  ]) );
+                          ] ))
+                    operations) );
+           ]))
+  in
+  property "every operation of an API can be called, whatever its names"
+    ~print:(fun (components, operations) ->
+      let api = offering ~components operations in
+      shown (`Assoc components) ^ "\n" ^ Api.source api
+      ^ Result.fold ~ok:(fun _ -> "") ~error:Fun.id (importing api ("succeed \"\"" ^ every api)))
+    (let open QCheck2.Gen in
+     let name =
+       oneof
+         [
+           oneof_list [ "x"; "X"; "xOptions"; "x-options"; "xOptions2"; "x_2" ];
+           oneof_list
+             [ "type"; "port"; "where"; "in"; "infix"; "arguments"; "options"; "required"; "typeOptions"; "call"; "main";
+               "max"; "not"; "map"; "1"; "2x"; "n1"; ""; "--"; "é"; "ApiErr"; "apiErr"; "api_err"; "Declined"; "Task";
+               "Maybe"; "Just"; "Cmd"; "Program"; "LT"; "body"; "Value"; "Bars"; "Elm"; "Agent" ];
+         ]
+     in
+     let schema names =
+       let referring = List.map (fun name -> return (refers ("#/components/schemas/" ^ name))) names in
+       let fields inner =
+         map2
+           (fun keys kinds -> record (List.combine keys (List.filteri (fun index _ -> index < List.length keys) kinds)))
+           (unique (list_size (int_range 1 3) name))
+           (list_size (return 3) inner)
+       in
+       let leaf = oneof (return (typed "string") :: referring) in
+       let union =
+         map2
+           (fun tags payload ->
+             any (List.mapi (fun index tag -> match index with 0 -> tuple tag [ payload ] | _ -> word tag) tags))
+           (unique (list_size (int_range 1 3) name))
+           leaf
+       in
+       oneof [ fields (oneof [ leaf; union ]); union; leaf ]
+     in
+     bind (unique (list_size (int_bound 4) name)) (fun names ->
+         pair
+           (map (List.combine names) (list_size (return (List.length names)) (schema names)))
+           (list_size (int_range 1 5)
+              (quad name
+                 (map
+                    (List.sort_uniq (fun (one, _) (other, _) -> String.compare one other))
+                    (list_size (int_bound 3) (pair name bool)))
+                 (option (schema names)) (schema names)))))
+    (fun (components, operations) ->
+      let api = offering ~components operations in
+      List.compare_lengths (Api.operations api) operations = 0
+      && Result.is_ok (importing api ("succeed \"\"" ^ every api)));
   let failures =
     List.filter_map Fun.id
       [
+        (let api = offering [ ("list", [ ("q", false) ], None, typed "string"); ("listOptions", [], None, typed "string") ] in
+         match
+           ( List.map (fun (operation : Api.operation) -> (operation.key, operation.defaults)) (Api.operations api),
+             List.filteri (fun index _ -> index < 3) (String.split_on_char '\n' (Device.searched [ api ] "list")),
+             importing api
+               "let\n        options =\n            Bars.listOptions2\n    in\n    Bars.list { options | q = Just \"a\" }\n        |> andThen (\\_ -> Bars.listOptions)"
+           )
+         with
+         | ( [ ("list", Some "listOptions2"); ("listOptions", None) ],
+             [
+               "-- POST /0";
+               "Bars.list : { q : Maybe String } -> Task ApiErr String";
+               "Bars.listOptions2 : { q : Maybe String }";
+             ],
+             Ok _ ) ->
+             None
+         | _, _, Error report -> Some ("api: an operation named like the options of another does not compile:\n" ^ report)
+         | _ -> Some "api: the options of an operation do not take a free name, or the search hides it");
         (match List.map (fun (operation : Api.operation) -> operation.key) (Api.operations shop) with
         | [ "listItems"; "createItem"; "getItem"; "deleteItem"; "broken" ] -> None
         | keys -> Some ("api: the operations are " ^ String.concat ", " keys));

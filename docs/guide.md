@@ -386,7 +386,8 @@ and a program never sees it. Like the profile, the file is off limits to the age
 listed there is your grant, apart from `--net`, and a contained shell still cannot reach it.
 
 A call takes a record of its required arguments and, when it has options, a record of them;
-`listItemsOptions` holds every option of `listItems` as `Nothing`:
+`listItemsOptions` holds every option of `listItems` as `Nothing` (`listItemsOptions2` when the
+API has a `listItemsOptions` of its own; the signatures show the name):
 
 ```elm
 let

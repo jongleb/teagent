@@ -960,7 +960,16 @@ let () =
           let opened =
             List.map
               (fun file -> shown (fst (done_ Handler.Open (Read file))))
-              [ ".teaide/rules/r.md"; ".TEAIDE/Threads/t.md"; ".teaide/workspace/W.elm"; ".teaide/settings.json" ]
+              ([ ".teaide/rules/r.md"; ".teaide/threads/t.md"; ".teaide/workspace/W.elm"; ".teaide/settings.json" ]
+              @
+              let probe = Filename.temp_file ~temp_dir:base "case" "" in
+              let folded =
+                match Sys.file_exists (inside (String.uppercase_ascii (Filename.basename probe))) with
+                | true -> [ ".TEAIDE/Threads/t.md" ]
+                | false -> []
+              in
+              Sys.remove probe;
+              folded)
           in
           let contained = shown (fst (done_ Handler.Contained (Shell "grep -r . . ; cat .teaide/team/secrets src/peek .teaide/rules/back"))) in
           let open_ = shown (fst (done_ Handler.Open (Shell "cat .teaide/team/secrets"))) in

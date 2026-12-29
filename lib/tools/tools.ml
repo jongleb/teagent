@@ -757,12 +757,13 @@ let guarded workspace command =
        fi\n\
        job=$!\n\
        exec 2>/dev/null\n\
-       ( sleep %d; kill -9 -$job ) >/dev/null 2>&1 &\n\
+       ( sleep %d; trap '' TERM; kill -9 -$job ) >/dev/null 2>&1 &\n\
        watch=$!\n\
        trap 'kill -9 -$job $watch; exit 143' TERM\n\
        wait $job\n\
        code=$?\n\
-       if kill -0 $watch 2>/dev/null; then kill -9 -$watch 2>/dev/null; else echo \"teagent: the \
+       kill -TERM -$watch || kill -TERM $watch\n\
+       if wait $watch; then echo \"teagent: the \
        command ran out of its %d seconds and was stopped\"; fi\n\
        exit $code\n"
       seconds

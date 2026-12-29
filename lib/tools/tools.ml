@@ -906,22 +906,22 @@ let contained workspace staged command =
                  "Library/Messages" ])
       in
       let socket = Filename.concat base "proxy.sock" in
-      let proxy =
+      let* proxy =
         match (workspace.limits.net, sandbox) with
-        | [], _ -> None
+        | [], _ -> Lwt.return_none
         | _ :: _, `Seatbelt ->
-            let listening = Unix.socket PF_INET SOCK_STREAM 0 in
-            Unix.bind listening (ADDR_INET (Unix.inet_addr_loopback, 0));
-            Unix.listen listening 64;
+            let listening = Lwt_unix.socket ~cloexec:true PF_INET SOCK_STREAM 0 in
+            let+ () = Lwt_unix.bind listening (ADDR_INET (Unix.inet_addr_loopback, 0)) in
+            Lwt_unix.listen listening 64;
             Some
               ( listening,
-                match Unix.getsockname listening with
+                match Lwt_unix.getsockname listening with
                 | ADDR_INET (_, port) -> port
                 | ADDR_UNIX _ -> bridged )
         | _ :: _, `Bubblewrap ->
-            let listening = Unix.socket PF_UNIX SOCK_STREAM 0 in
-            Unix.bind listening (ADDR_UNIX socket);
-            Unix.listen listening 64;
+            let listening = Lwt_unix.socket ~cloexec:true PF_UNIX SOCK_STREAM 0 in
+            let+ () = Lwt_unix.bind listening (ADDR_UNIX socket) in
+            Lwt_unix.listen listening 64;
             Some (listening, bridged)
       in
       let readable system =
@@ -1158,7 +1158,6 @@ let contained workspace staged command =
                   let* hidden = dotted "" in
                   let connections = ref [] in
                   let served listening =
-                    let listening = Lwt_unix.of_unix_file_descr listening in
                     let rec accepted () =
                       let* client, _ = Lwt_unix.accept listening in
                       Lwt.async (fun () ->
@@ -1457,9 +1456,12 @@ let contained workspace staged command =
                        (match String.trim copied.out with "" -> "" | out -> ": " ^ out)))
             (fun problem -> refused ("Could not run the contained shell: " ^ Printexc.to_string problem)))
         (fun () ->
-          Option.iter
-            (fun (listening, _) -> try Unix.close listening with Unix.Unix_error _ -> ())
-            proxy;
+          let* () =
+            Option.fold ~none:Lwt.return_unit
+              ~some:(fun (listening, _) ->
+                Lwt.catch (fun () -> Lwt_unix.close listening) (fun _ -> Lwt.return_unit))
+              proxy
+          in
           List.iter
             (fun path -> try Unix.unlink path with Unix.Unix_error _ -> ())
             (List.filter (fun path -> not (List.mem path earlier)) (diffs ()));

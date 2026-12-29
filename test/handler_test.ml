@@ -497,6 +497,37 @@ let () =
                      None
                  | _ -> Some ("net: the proxy let through or blocked the wrong thing\n" ^ out))
              | _ -> Some "net: another result"));
+        (let limited =
+           Tools.limited
+             { mounts = []; reads = Anywhere; net = [ "127.0.0.1" ]; seconds = 60; apis = [] }
+             (Tools.at (fresh ()))
+         in
+         let rec churned () =
+           let reading, writing = Lwt_unix.pipe ~cloexec:true () in
+           let received = Lwt_unix.read reading (Bytes.create 1) 0 1 in
+           Lwt.bind (Lwt_unix.sleep 0.001) (fun () ->
+               Lwt.bind (Lwt_unix.write_string writing "x" 0 1) (fun _ ->
+                   Lwt.bind received (fun _ ->
+                       Lwt.bind (Lwt_unix.close reading) (fun () ->
+                           Lwt.bind (Lwt_unix.close writing) churned))))
+         in
+         let ran =
+           Lwt_main.run
+             (Lwt.pick
+                [
+                  churned ();
+                  Lwt.map List.concat
+                    (Lwt_list.map_p
+                       (fun _ ->
+                         Lwt_list.map_s
+                           (fun _ -> Lwt.map (fun (ran, _, _) -> ran) (Tools.contained limited [] "echo ran"))
+                           (List.init 8 Fun.id))
+                       (List.init 4 Fun.id));
+                ])
+         in
+         match List.filter (fun ran -> ran <> { Tools.out = "ran\n"; code = 0 }) ran with
+         | [] -> None
+         | { out; code } :: _ -> Some (Printf.sprintf "net many times: exited with %d\n%s" code out));
         (let workspace = fresh () in
          match started rename with
          | Error error -> explained "staged 01_rename" error
